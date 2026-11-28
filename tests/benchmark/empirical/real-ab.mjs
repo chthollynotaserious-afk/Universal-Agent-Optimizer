@@ -831,9 +831,12 @@ if (DRY) {
   }).join(' ');
   const capEst = BILL === 'token-table'
     ? `$${pf.worstTotal.toFixed(4)} worst / $${pf.expectedTotal.toFixed(4)} est (cap $${CAP_TOTAL})`
-    : BILL === 'balance-delta' ? `余额差原值CNY÷USD_CNY折美元报告($${USD_CNY}/¥), 预估dollar cap不gate实账(判决仍按公共价目)`
+    : BILL === 'balance-delta' ? `balance delta reported in USD using USD_CNY=${USD_CNY}; dollar cap does not gate provider billing`
       : BILL === 'credits-unknown' ? ' (credits-unknown: bill is always null, USD cap not applicable; judge pricing unchanged)' : '';
-  console.log(`dry-run vendor=${VENDOR} baseURL=${v.baseURL} key=${v.keyFile} ${keyInfo} bill=${BILL} report-currency=USD raw-bill-currency=${v.currency ?? 'n/a'} fx=${BILL === 'credits-unknown' ? 'null(not-used)' : FX_INPUT} rpm=${RPM || 'off'} interval=${RPM_INTERVAL || 0}ms no-thinking=${NO_THINKING || 'off'} models=${MODELS.join(',')} judge-price[${judgeCols}] dialogue=${DIALOGUE}${DIALOGUE === 'qq' ? ` turns=${TURNS}` : ''} arms=${SELECTED_ARMS.join(',')} cycles=${CYCLES}${PLAN ? ` plan=${path.basename(PLAN.abs)} runs/arm=${[...new Set(MODELS.map((m) => runsFor(m)))].join(',')} output=${path.basename(resolveOutFile())}` : ` runs=${pf.rows.length} est-budget=${capEst} (legacy pre-plan 12-cycle sampling basis; NOT the release plan budget)`}`} requests_sent=0`);
+  const runInfo = PLAN
+    ? `plan=${path.basename(PLAN.abs)} runs/arm=${[...new Set(MODELS.map((m) => runsFor(m)))].join(',')} output=${path.basename(resolveOutFile())}`
+    : `runs=${pf.rows.length} est-budget=${capEst} (legacy-pre-plan 12-cycle sampling basis; NOT the release plan budget)`;
+  console.log(`dry-run vendor=${VENDOR} baseURL=${v.baseURL} key=${v.keyFile} ${keyInfo} bill=${BILL} report-currency=USD raw-bill-currency=${v.currency ?? 'n/a'} fx=${BILL === 'credits-unknown' ? 'null(not-used)' : FX_INPUT} rpm=${RPM || 'off'} interval=${RPM_INTERVAL || 0}ms no-thinking=${NO_THINKING || 'off'} models=${MODELS.join(',')} judge-price[${judgeCols}] dialogue=${DIALOGUE}${DIALOGUE === 'qq' ? ` turns=${TURNS}` : ''} arms=${SELECTED_ARMS.join(',')} cycles=${CYCLES} ${runInfo} requests_sent=0`);
   if (PLAN) {
     // plan + dry-run: 不发任何请求,但把排期写成 NDJSON(每行一个 run),供发布流程先验行数/臂数
     const out = resolveOutFile();
