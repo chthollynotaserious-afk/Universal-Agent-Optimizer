@@ -21,19 +21,31 @@ Volume first, because it is the column that does not move with the provider's ca
 below has n≥2 on a 7-turn protocol; "volume" is the same tokens priced at the cache-miss rate, so a
 provider-side cache wobble cannot masquerade as a saving.
 
-| Model | Volume ↓ | Bill ↓ | n | Notes |
+| Model | Volume ↓ | Bill ↓ | n (base/UAO) | Notes |
 |---|---:|---:|---:|---|
-| `gemini-3.8-flash` | **−43.5 %** | −32.0 % | 2 | |
-| `gpt-6.1-sol` | −42.5 % | −31.3 % | 2 | |
-| `gpt-6-luna` | −41.0 % | −25.1 % | 3 | |
-| `deepseek-v4-pro` | −38.0 % | −50.2 % | 2 | |
-| `gemini-4-hydrogen` | −37.9 % | −6.7 % | 2 | bill carries cache noise |
-| `claude-opus-5.5` | −29.7 % | −29.7 % | 2 | |
-| `claude-sonnet-5.5` | −29.3 % | −29.3 % | 2 | |
-| `glm-5.3` | −14.1 % | −39.7 % | 2 | the two columns disagree |
-| `deepseek-v4.1-flash` (before our fix) | −4.7 % | **+81.0 %** | 2 | see below |
-| `kimi-k3` | **+11.3 %** | −26.0 % | 2 | the only regression we have |
-| **median of 22 models** | **−29.7 %** | — | — | 21 of 22 improve |
+| `deepseek-v4-pro` | −27.3 % | **−56.9 %** | 3/3 | bill wins, volume only −27 % |
+| `glm-5.3` | −2.7 % | −39.7 % | 2/2 | almost all of the win is cache survival |
+| `claude-haiku-5.5` | −39.5 % | −32.5 % | 2/2 | |
+| `seed-2-1-turbo` | −38.1 % | −32.3 % | 3/3 | |
+| `gemini-3.8-flash` | −31.0 % | −32.0 % | 2/2 | |
+| `gpt-6.1-sol` | −40.0 % | −31.3 % | 2/2 | |
+| `claude-opus-5.5` | −45.6 % | −29.7 % | 2/2 | |
+| `claude-sonnet-5.5` | −42.4 % | −29.3 % | 2/2 | |
+| `kimi-k3` | −35.9 % | −26.0 % | 2/2 | |
+| `mistral-small-2603` | −36.0 % | −18.2 % | 3/3 | |
+| `muse-ember` | −52.7 % | −16.8 % | 2/2 | biggest volume cut, mid-pack on bill |
+| `grok-4.7` | −35.7 % | −15.4 % | 2/2 | |
+| `gpt-6-luna` | −24.7 % | −14.1 % | 5/5 | |
+| `muse-wonder` | −39.3 % | −12.7 % | 2/2 | |
+| `mimo-v2.6-pro-ultraspeed` | −35.5 % | −11.1 % | 2/2 | |
+| `qwen4-max` | −24.1 % | −10.1 % | 2/2 | |
+| `hy4-preview` | −47.5 % | −9.6 % | 2/2 | volume cut thrown away by cache loss |
+| `gemini-4-hydrogen` | −6.1 % | −6.4 % | 3/2 | cache-protect guard: both columns near zero |
+| `grok-4.3` | ⚠ +8.2 % | −6.4 % | 2/2 | volume regression, bill still down |
+| `mimo-v2.6-flash` | ⚠ +4.2 % | ⚠ +1.5 % | 2/2 | both columns up |
+| `hy4-flash` | ⚠ +6.7 % | ⚠ +16.4 % | 3/3 | both columns up, worst bill |
+| `deepseek-v4.1-flash` (before our fix) | −33.9 % | ⚠ **+81.0 %** | 2/2 | see below |
+| **median of 22 models** | **−35.6 %** | **−16.1 %** | | 19 of 22 improve on both columns |
 
 End-to-end, on a QQ-bot-shaped workload (12 turns, one provider locked):
 
@@ -338,6 +350,8 @@ docs/                                # Research, audit, architecture, benchmark,
 
 > **How this relates to the table above:** the table above is SIMULATED (proves the accounting math); this section is **real money** (proves the bill). Different accounting basis — do not mix the numbers.
 > Basis: directional smoke test, n=1–2 per arm, no statistical-significance claim. Every number comes from the upstream `usage.cost` plus a self-computed "no-cache hypothetical cost"; **UAO's own metrics are not used** (`metrics.costComparison.steps` is always 0 on the proxy path).
+>
+> **Superseded where it overlaps:** this is the earlier, narrower 12-turn coding-agent run over 9 models. The 22-model 7-turn table at the top of this file is the one to quote; when the two disagree, the top table wins. Kept because the fidelity probe (`TRACE_ID` recall) and the Kimi output-cost lesson only exist here.
 
 Scenario: 12-turn coding agent, 3KB static system prompt, three 3.9KB `role:'tool'` outputs, and at turn 10 the agent is asked to recall a `TRACE_ID` buried in the second output (information-fidelity probe). Each run uses a unique nonce for a cold start; arm order alternates per cycle.
 
