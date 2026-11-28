@@ -40,8 +40,9 @@ function sendJson(res, status, data) {
   res.end(body);
 }
 
-function extractUsageFromSseBuffer(buffer) {
+export function extractUsageFromSseBuffer(buffer) {
   let latestUsage = null;
+  let latestProvider = null;
   let latestModel = null;
   const lines = buffer.split(/\r?\n/);
   for (const line of lines) {
@@ -51,6 +52,8 @@ function extractUsageFromSseBuffer(buffer) {
     try {
       const parsed = JSON.parse(data);
       if (parsed.model) latestModel = parsed.model;
+      // OpenRouter puts the serving node in top-level `provider` (on the usage chunk); never guess.
+      if (typeof parsed.provider === 'string' && parsed.provider) latestProvider = parsed.provider;
       if (parsed.usage && typeof parsed.usage === 'object') {
         latestUsage = parsed.usage;
       } else if (parsed.message?.usage && typeof parsed.message.usage === 'object') {
@@ -60,7 +63,7 @@ function extractUsageFromSseBuffer(buffer) {
       // ignore partial or non-JSON SSE lines
     }
   }
-  return { usage: latestUsage, model: latestModel };
+  return { usage: latestUsage, model: latestModel, provider: latestProvider };
 }
 
 export function createProxyServer({
@@ -195,10 +198,10 @@ export function createProxyServer({
           res.end();
 
           if (upstreamRes.ok) {
-            const { usage, model } = extractUsageFromSseBuffer(sseText);
+            const { usage, model, provider: upstreamProvider } = extractUsageFromSseBuffer(sseText);
             recordBilling(usage, model || payload.model);
             if (usage && !reqPassthrough) {
-              await adapter.recordResponse(meta, { model: model || payload.model, usage }, prepared);
+              await adapter.recordResponse(meta, { model: model || payload.model, usage, ...(upstreamProvider ? { provider: upstreamProvider } : {}) }, prepared);
             }
           }
           return;

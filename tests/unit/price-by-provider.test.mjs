@@ -139,3 +139,42 @@ test('adapter passes response.provider through; afterResponse observes it', () =
   await adapter.recordResponse({ conversationKey: 'k', sessionId: 's' }, { model: MODEL, provider: 'Wafer', usage: { prompt_tokens: 10, completion_tokens: 5 } });
   assert.equal(resolveModelProfile(MODEL, { env: noEnv }).name, 'output-first');
 }));
+// ---- streaming provider passthrough ----
+const sseChunks = (provider) => [
+  `data: ${JSON.stringify({ id: '1', model: MODEL, choices: [{ delta: { content: 'Hi' } }] })}\n\n`,
+  `data: ${JSON.stringify({ id: '1', model: MODEL, ...(provider ? { provider } : {}), choices: [], usage: { prompt_tokens: 100, completion_tokens: 5 } })}\n\n`,
+  'data: [DONE]\n\n',
+].join('');
+
+test('streaming: extractUsageFromSseBuffer returns provider only when present', async () => {
+  const { extractUsageFromSseBuffer } = await import('../../src/proxy/server.js');
+  assert.equal(extractUsageFromSseBuffer(sseChunks('Wafer')).provider, 'Wafer');
+  assert.equal(extractUsageFromSseBuffer(sseChunks(null)).provider, null);
+});
+
+test('streaming: provider on the usage chunk is observed by afterResponse; absent provider does not overwrite', () => withTable(providersTable, async () => {
+  const http = await import('node:http');
+  const { createProxyServer } = await import('../../src/proxy/server.js');
+  let next = 'Wafer';
+  const up = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(sseChunks(next)); });
+  });
+  await new Promise((r) => up.listen(0, '127.0.0.1', r));
+  const optimizer = new UniversalAgentOptimizer({});
+  const proxy = createProxyServer({ optimizer, upstreamBaseUrl: `http://127.0.0.1:${up.address().port}`, provider: 'openai' });
+  await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
+  const call = () => fetch(`http://127.0.0.1:${proxy.address().port}/v1/chat/completions`, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-session-id': 's-stream' },
+    body: JSON.stringify({ model: MODEL, stream: true, messages: [{ role: 'user', content: 'hi' }] }),
+  }).then((r) => r.text());
+  try {
+    silenceWarn(() => resolveModelProfile(MODEL, { env: noEnv }));
+    assert.equal(resolveModelProfile(MODEL, { env: noEnv }).name, 'cache-protect'); // unknown -> conservative
+    await call();
+    assert.equal(resolveModelProfile(MODEL, { env: noEnv }).name, 'output-first');   // observed Wafer via stream
+    next = null;
+    await call();                                                                    // no provider field
+    assert.equal(resolveModelProfile(MODEL, { env: noEnv }).name, 'output-first');   // not overwritten
+  } finally { proxy.close(); up.close(); }
+}));
