@@ -165,7 +165,7 @@ function customPriceEntry(model, table) {
 /**
  * Resolve the profile for a model. Precedence:
  *   UAO_MODEL_PROFILE / overrides  >  caller-injected prices (UAO_PRICE_TABLE, custom table)
- *   >  measured vendor hints  >  built-in default table  >  aggressive (no evidence)
+ *   >  measured vendor hints  >  built-in default table  >  cache-protect (no evidence: fail safe)
  */
 export function resolveModelProfile(model, { table = DEFAULT_PRICE_TABLE, overrides, env = process.env, provider = null } = {}) {
   // programmatic overrides first so they beat the environment
@@ -199,7 +199,12 @@ export function resolveModelProfile(model, { table = DEFAULT_PRICE_TABLE, overri
   } catch {
     // strict mode: no price evidence, fall through
   }
-  return make('aggressive', 'default');
+  // No price evidence at all. Pick the cache-friendly side: guessing "aggressive" on a model that
+  // actually has a good cache discount rewrites history every turn and destroys the prefix cache
+  // (measured up to +1670% bill), while guessing "cache-protect" on an aggressive model merely
+  // saves less. The two mistakes are not symmetric, so absence of evidence is NOT evidence for
+  // compression.
+  return make('cache-protect', 'default');
 }
 
 /**

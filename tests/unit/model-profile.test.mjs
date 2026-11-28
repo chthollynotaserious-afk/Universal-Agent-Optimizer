@@ -37,7 +37,9 @@ test('profile derivation from measured ratios: three tiers', () => {
   }
   assert.equal(resolveModelProfile('kimi-k3', { env: noEnv }).name, 'output-first');
   for (const m of ['claude-opus-5', 'glm-5']) assert.equal(resolveModelProfile(m, { env: noEnv }).name, 'aggressive', m);
-  assert.equal(resolveModelProfile('totally-unknown-model', { env: noEnv }).name, 'aggressive');
+  // never seen before, no price data: fail safe toward the cache, never toward rewriting history
+  assert.equal(resolveModelProfile('totally-unknown-model', { env: noEnv }).name, 'cache-protect');
+  assert.equal(resolveModelProfile('totally-unknown-model', { env: noEnv }).rewriteHistory, false);
   assert.equal(resolveModelProfile('gemini-hydrogen', { env: noEnv }).cacheDiscount, 20);
 });
 
@@ -220,13 +222,16 @@ test('vendor-prefix hints: xiaomi/meta/tencent/mistralai/x-ai -> cache-protect, 
     'x-ai/grok-4.3': 'cache-protect',
     'minimax/minimax-m2.7': 'aggressive',
     'bytedance-seed/seed-2-1-turbo': 'aggressive',
-    'someco/unheard-of-1': 'aggressive',
+    // No price evidence whatsoever -> fail safe. Guessing "aggressive" here would rewrite history
+    // every turn on a model that may have a real cache discount; the two mistakes are not symmetric.
+    'someco/unheard-of-1': 'cache-protect',
   };
   for (const [m, want] of Object.entries(cases)) {
     const p = resolveModelProfile(m, { env: noEnv });
     assert.equal(p.name, want, m);
-    if (want === 'cache-protect') assert.equal(p.source, 'measured-hint', m);
+    if (m !== 'someco/unheard-of-1') assert.equal(p.source, 'measured-hint', m);
   }
+  assert.equal(resolveModelProfile('someco/unheard-of-1', { env: noEnv }).source, 'default');
   assert.equal(resolveModelProfile('x-ai/grok-4.7', { env: noEnv }).cacheDiscount, 4);
   // priority unchanged: injected table > hint, override > everything
   const table = createPriceTable({
