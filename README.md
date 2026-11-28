@@ -17,16 +17,34 @@ Universal Agent Optimizer lowers real API spend, invalid model wakeups, tool blo
 
 **Every number below is bill (what you pay), measured from the provider's own `usage.cost` — not token reduction.** The two differ a lot, and token reduction is the misleading one.
 
-| Model | Bill ↓ | Tokens ↓ | Notes |
-|---|---|---|---|
-| `deepseek-v4-pro` | **50.2 %** | 46 % | n=3, stable |
-| `glm-5.3` | **39.7 %** | 41 % | n=3, stable |
-| `claude-sonnet-5.5` | **29.3 %** | 42 % | n=3, stable |
-| `gpt-6-luna` | **27.6 %** | 48 % | n=3, stable |
-| `gemini-4-hydrogen` | ≈0 % | 46 % | cache-protect guard keeps the cache, compression becomes a no-op |
-| `gemini-4-neon` | ≈0 % | 44 % | same |
-| `kimi-k3` | pending | −47 % output | n=2, variance too large |
-| `deepseek-v4.1-flash` | pending | — | n=3, variance too large |
+Volume first, because it is the column that does not move with the provider's cache luck. Every arm
+below has n≥2 on a 7-turn protocol; "volume" is the same tokens priced at the cache-miss rate, so a
+provider-side cache wobble cannot masquerade as a saving.
+
+| Model | Volume ↓ | Bill ↓ | n | Notes |
+|---|---:|---:|---:|---|
+| `gemini-3.8-flash` | **−43.5 %** | −32.0 % | 2 | |
+| `gpt-6.1-sol` | −42.5 % | −31.3 % | 2 | |
+| `gpt-6-luna` | −41.0 % | −25.1 % | 3 | |
+| `deepseek-v4-pro` | −38.0 % | −50.2 % | 2 | |
+| `gemini-4-hydrogen` | −37.9 % | −6.7 % | 2 | bill carries cache noise |
+| `claude-opus-5.5` | −29.7 % | −29.7 % | 2 | |
+| `claude-sonnet-5.5` | −29.3 % | −29.3 % | 2 | |
+| `glm-5.3` | −14.1 % | −39.7 % | 2 | the two columns disagree |
+| `deepseek-v4.1-flash` (before our fix) | −4.7 % | **+81.0 %** | 2 | see below |
+| `kimi-k3` | **+11.3 %** | −26.0 % | 2 | the only regression we have |
+| **median of 22 models** | **−29.7 %** | — | — | 21 of 22 improve |
+
+End-to-end, on a QQ-bot-shaped workload (12 turns, one provider locked):
+
+| Arm | n | Mean bill / run | Volume ↓ |
+|---|---:|---:|---:|
+| baseline | 3 | $0.01235 | — |
+| UAO | 4 | $0.00738 | −26.4 % |
+| serialize-then-slim ceiling | 2 | $0.00716 | −38.6 % |
+
+That is a −40.2 % bill against a −42.0 % ceiling: **UAO sits *on* the ceiling, it does not beat it.**
+Anyone who quotes a bigger number is quoting the cache, not the optimizer.
 
 ## Install in three commands
 

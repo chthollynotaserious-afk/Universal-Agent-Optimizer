@@ -270,3 +270,19 @@ test('UAO_REASONING_MAX_TOKENS=0|off => client reasoning fields untouched; defau
     if (saved === undefined) delete process.env.UAO_REASONING_MAX_TOKENS; else process.env.UAO_REASONING_MAX_TOKENS = saved;
   }
 });
+
+test('provider threading: same bare model name -> baidu node cache-protect, wafer node output-first (pure resolver, no network)', () => {
+  const bare = 'deepseek-v4.1-flash';
+  const node = (miss, hit, out) => ({ label: 'n', provider: 'custom', off: { cacheMiss: miss, cacheHit: hit, cacheWrite: miss, output: out, reasoning: out } });
+  const table = createPriceTable({
+    models: { [bare]: { ...node(0.051, 0.018, 0.567), providers: { baidu: node(0.15, 0.003, 0.6), wafer: node(0.051, 0.018, 0.567) } } },
+  });
+  const baidu = resolveModelProfile(bare, { table, env: noEnv, provider: 'baidu' });
+  const wafer = resolveModelProfile(bare, { table, env: noEnv, provider: 'wafer' });
+  assert.notEqual(baidu.name, wafer.name, 'one name, two nodes must not collapse to one profile');
+  assert.equal(baidu.name, 'cache-protect');
+  assert.equal(wafer.name, 'output-first');
+  assert.equal(baidu.source, 'price-table:provider');
+  assert.equal(wafer.source, 'price-table:provider');
+  assert.equal(baidu.rewriteHistory, false);
+});

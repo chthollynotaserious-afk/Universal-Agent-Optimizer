@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  ratesAt, observeProvider, resetProviderState, getPricingMetrics, providerPriceSpread, loadEnvPriceModels,
+  ratesAt, observeProvider, resetProviderState, getPricingMetrics, providerPriceSpread, loadEnvPriceModels, DEFAULT_PRICE_TABLE,
 } from '../../src/core/model-prices.js';
 import { resolveModelProfile } from '../../src/core/model-profile.js';
 import { UniversalAgentOptimizer } from '../../src/core/optimizer.js';
@@ -178,3 +178,36 @@ test('streaming: provider on the usage chunk is observed by afterResponse; absen
     assert.equal(resolveModelProfile(MODEL, { env: noEnv }).name, 'output-first');   // not overwritten
   } finally { proxy.close(); up.close(); }
 }));
+
+test('billing == judging node: unknown provider bills the mostConservativeNode prices, never the wildcard sheet', () => withTable(providersTable, () => {
+  const { value } = silenceWarn(() => ({
+    rates: ratesAt(MODEL, 0, undefined, null), // provider unknown and nothing observed yet
+    profile: resolveModelProfile(MODEL, { env: noEnv }),
+  }));
+  // most conservative node = BAIDU (50x discount): miss 0.15 / hit 0.003 / output 0.6, USD per 1M
+  assert.ok(Math.abs(value.rates.cacheMiss - 0.15) < 1e-9);
+  assert.ok(Math.abs(value.rates.cacheHit - 0.003) < 1e-9);
+  assert.ok(Math.abs(value.rates.output - 0.6) < 1e-9);
+  // the top-level wildcard (WAFER: hit 0.018) must NOT be what gets billed (that was the 94ac343 bug)
+  assert.ok(Math.abs(value.rates.cacheHit - 0.018) > 1e-3, 'billing fell back to the wildcard sheet: regression');
+  // same node, same numbers on the judging side
+  assert.equal(value.profile.name, 'cache-protect');
+  assert.ok(Math.abs(value.profile.cacheDiscount - value.rates.cacheMiss / value.rates.cacheHit) < 1e-9);
+}));
+
+test('unknown model absent from BOTH the env price table and the built-in table -> cache-protect fail-safe, rewriteHistory false', () => {
+  const envOnly = { 'some-other-model': { pricing: { prompt: '0.000001', completion: '0.000002', input_cache_read: '0.0000004' } } };
+  withTable(envOnly, () => {
+    assert.equal(DEFAULT_PRICE_TABLE.models['totally-unknown-model'], undefined); // not in the built-in sheet either
+    const p = resolveModelProfile('totally-unknown-model', { env: noEnv });
+    assert.equal(p.name, 'cache-protect');
+    assert.equal(p.source, 'default');
+    assert.equal(p.rewriteHistory, false);
+    assert.equal(p.toolOutput, 'freeze');
+    // and the same via an injected custom table that also lacks it (both table dimensions miss together)
+    const custom = { version: 't', currency: 'USD', unit: 'per_1m_tokens', models: { 'other-known': DEFAULT_PRICE_TABLE.models['gpt-4o'] } };
+    const q = resolveModelProfile('totally-unknown-model', { table: custom, env: noEnv });
+    assert.equal(q.name, 'cache-protect');
+    assert.equal(q.rewriteHistory, false);
+  });
+});

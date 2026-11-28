@@ -273,3 +273,27 @@ test('compact json: arrays nested anywhere under a whitelisted key are protected
   assert.strictEqual(out.error.detail.rows.length, 40);
   assert.ok(out.other.length < 40);
 });
+
+test('compact json determinism: same input twice is byte-identical; key-reordered equivalents stay identical (arrays + nesting included)', () => {
+  const obj1 = { zeta: 1, arr: [1, { b: 2, a: false }], nest: { d: 4, c: [], s: 'keep me' } };
+  const obj2 = { nest: { c: [], d: 4, s: 'keep me' }, arr: [1, { a: false, b: 2 }], zeta: 1 }; // same data, keys reordered
+  const t1 = JSON.stringify(obj1, null, 2);
+  const t2 = JSON.stringify(obj2, null, 2);
+  const r1 = compactJsonText(t1, {});
+  assert.equal(r1.changed, true);
+  // determinism: re-running the same input must be byte-identical, always (this is what keeps cache prefixes stable)
+  assert.equal(compactJsonText(t1, {}).text, r1.text);
+  assert.equal(compactJsonText(t1, {}).text, r1.text);
+  const r2 = compactJsonText(t2, {});
+  assert.equal(r2.text, compactJsonText(t2, {}).text);
+  // equivalent objects with reordered keys: identical structure, and identical canonical bytes once keys are sorted.
+  // NOTE: compactJsonText mirrors input key order in its output BYTES by design (stable prefixes for the cache);
+  // it does not reorder keys for you.
+  assert.deepStrictEqual(JSON.parse(r1.text), JSON.parse(r2.text));
+  const sortKeys = (v) => (Array.isArray(v) ? v.map(sortKeys)
+    : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortKeys(v[k])])) : v);
+  assert.equal(JSON.stringify(sortKeys(JSON.parse(r1.text))), JSON.stringify(sortKeys(JSON.parse(r2.text))));
+  // arrays keep their order; nesting stays intact in both passes
+  assert.deepEqual(JSON.parse(r1.text).arr, [1, { b: 2 }]);
+  assert.deepEqual(JSON.parse(r2.text).arr, [1, { b: 2 }]);
+});
