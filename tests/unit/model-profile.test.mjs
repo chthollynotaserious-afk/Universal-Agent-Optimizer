@@ -1,4 +1,4 @@
-import test from 'node:test';
+﻿import test from 'node:test';
 import assert from 'node:assert/strict';
 import { UniversalAgentOptimizer } from '../../src/core/optimizer.js';
 import { OpenAICompatibleAdapter } from '../../src/adapters/openai-compatible.js';
@@ -150,4 +150,65 @@ test('protected content: IDs, paths, ports and hashes survive compression', asyn
 
   // only lines not already present are re-added
   assert.deepEqual(missingProtectedLines('TRACE_ID=abc123\nplain', 'head TRACE_ID=abc123 tail'), []);
+});
+
+test('deepseek-flash (discount 5x, output ratio 11.1x): output-first beats cache-protect, with reasoning limited', async () => {
+  const table = createPriceTable({
+    models: { 'deepseek-v4.1-flash': { label: 'ds-flash', provider: 'deepseek', off: { cacheMiss: 0.051, cacheHit: 0.0102, cacheWrite: 0.051, output: 0.567, reasoning: 0.567 } } },
+  });
+  const p = resolveModelProfile('deepseek/deepseek-v4.1-flash', { table, env: noEnv });
+  assert.equal(p.name, 'output-first');
+  assert.ok(p.cacheDiscount >= 3 && p.outputRatio >= 10 && p.outputRatio < 20);
+  assert.equal(p.outputControl.reasoningEffort, 'low');
+  // just below the new threshold still protects the cache
+  assert.equal(classifyProfile({ cacheDiscount: 5, outputRatio: 9.9 }), 'cache-protect');
+  assert.equal(classifyProfile({ cacheDiscount: 5, outputRatio: 10 }), 'output-first');
+  // explicit override keeps priority
+  assert.equal(resolveModelProfile('deepseek-v4.1-flash', { table, env: { UAO_MODEL_PROFILE: 'deepseek-v4.1-flash=cache-protect' } }).name, 'cache-protect');
+
+  const out = applyOutputControl({ messages: [{ role: 'user', content: 'x' }] }, p.outputControl);
+  assert.deepEqual(out.reasoning, { effort: 'low' });
+  // client-chosen reasoning settings are never overridden
+  assert.deepEqual(applyOutputControl({ reasoning: { effort: 'high' }, messages: [] }, p.outputControl).reasoning, { effort: 'high' });
+  assert.equal(applyOutputControl({ reasoning_effort: 'minimal', messages: [] }, p.outputControl).reasoning, undefined);
+});
+
+test('vendor-prefix hints: xiaomi/meta/tencent/mistralai/x-ai -> cache-protect, minimax/bytedance-seed/unknown -> aggressive', () => {
+  const cases = {
+    'xiaomi/mimo-v2.6-pro-ultraspeed': 'cache-protect',
+    'xiaomi/mimo-v2.6-flash': 'cache-protect',
+    'meta/muse-ember': 'cache-protect',
+    'meta/muse-wonder': 'cache-protect',
+    'tencent/hy4-preview': 'cache-protect',
+    'tencent/hy4-flash': 'cache-protect',
+    'mistralai/mistral-small-2603': 'cache-protect',
+    'x-ai/grok-4.7': 'cache-protect',
+    'x-ai/grok-4.3': 'cache-protect',
+    'minimax/minimax-m2.7': 'aggressive',
+    'bytedance-seed/seed-2-1-turbo': 'aggressive',
+    'someco/unheard-of-1': 'aggressive',
+  };
+  for (const [m, want] of Object.entries(cases)) {
+    const p = resolveModelProfile(m, { env: noEnv });
+    assert.equal(p.name, want, m);
+    if (want === 'cache-protect') assert.equal(p.source, 'measured-hint', m);
+  }
+  assert.equal(resolveModelProfile('x-ai/grok-4.7', { env: noEnv }).cacheDiscount, 4);
+  // priority unchanged: injected table > hint, override > everything
+  const table = createPriceTable({
+    models: { 'mistralai/mistral-small-2603': { label: 'x', provider: 'mistralai', off: { cacheMiss: 1, cacheHit: 1, cacheWrite: 1, output: 2, reasoning: 2 } } },
+  });
+  assert.equal(resolveModelProfile('mistralai/mistral-small-2603', { table, env: noEnv }).name, 'aggressive');
+  assert.equal(resolveModelProfile('meta/muse-ember', { env: { UAO_MODEL_PROFILE: 'meta=aggressive' } }).name, 'aggressive');
+});
+
+test('getMetrics().profiles counts each tier for vendor-hinted models', async () => {
+  const opt = new UniversalAgentOptimizer({ compressor: countingCompressor() });
+  const msgs = [{ role: 'user', content: 'hi' }];
+  for (const model of ['meta/muse-ember', 'tencent/hy4-flash', 'minimax/minimax-m2.7']) {
+    await opt.prepareRequest({ conversationKey: model, model, messages: msgs });
+  }
+  const p = opt.getMetrics().profiles;
+  assert.equal(p['cache-protect'], 2);
+  assert.equal(p.aggressive, 1);
 });

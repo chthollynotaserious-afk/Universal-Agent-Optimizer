@@ -6,7 +6,7 @@
  *
  *   cache-protect  cache discount >= 3x   never rewrite history; tool output is replaced
  *                                         once before first send, then frozen
- *   output-first   output/input >= 20x    leave input alone; constrain output only
+ *   output-first   output/input >= 10x    leave input alone; constrain output only
  *   aggressive     discount < 2x and      current behaviour (compress every request)
  *                  output ratio < 10x
  *
@@ -21,7 +21,7 @@ import { DEFAULT_PRICE_TABLE, ratesAt, loadEnvPriceModels } from './model-prices
 
 export const PROFILE_THRESHOLDS = Object.freeze({
   cacheDiscountProtect: 3,
-  outputRatioFirst: 20,
+  outputRatioFirst: 10,
   cacheDiscountAggressiveBelow: 2,
   outputRatioAggressiveBelow: 10,
 });
@@ -39,7 +39,7 @@ export const PROFILES = Object.freeze({
     name: 'output-first',
     toolOutput: 'none', // input side untouched
     rewriteHistory: false,
-    outputControl: Object.freeze({ conciseHint: OUTPUT_CONCISE_HINT, maxTokens: 2048 }),
+    outputControl: Object.freeze({ conciseHint: OUTPUT_CONCISE_HINT, maxTokens: 2048, reasoningEffort: 'low' }),
   }),
   aggressive: Object.freeze({
     name: 'aggressive',
@@ -57,6 +57,14 @@ export const MEASURED_HINTS = Object.freeze([
   { match: /(^|\/)kimi-k3/i, cacheDiscount: null, outputRatio: 16 / 0.192 }, // 83x
   { match: /(^|\/)claude-/i, cacheDiscount: 1, outputRatio: null }, // ~1x measured
   { match: /(^|\/)glm-/i, cacheDiscount: 1, outputRatio: null }, // ~1x measured
+  // Vendor-prefix hints (OpenRouter unit prices, 2026-11-28). Match "vendor/..." or the bare leaf family name.
+  { match: /^xiaomi\/|(^|\/)mimo-/i, cacheDiscount: 50, outputRatio: null }, // ultraspeed 120x, flash 50x
+  { match: /^meta\/|(^|\/)muse-/i, cacheDiscount: 20, outputRatio: null }, // ember 25x, wonder 20x
+  { match: /^tencent\/|(^|\/)hy4-/i, cacheDiscount: 20, outputRatio: null }, // preview 20x, flash 23x
+  { match: /^mistralai\/|(^|\/)mistral-/i, cacheDiscount: 10, outputRatio: null }, // small-2603 10x
+  { match: /^x-ai\/|(^|\/)grok-/i, cacheDiscount: 4, outputRatio: null }, // grok-4.7 4x, grok-4.3 6.25x
+  { match: /^minimax\/|(^|\/)minimax-/i, cacheDiscount: 1, outputRatio: 3 }, // no cache_read
+  { match: /^bytedance-seed\/|(^|\/)seed-\d/i, cacheDiscount: 1, outputRatio: 5 }, // no cache_read
 ]);
 
 export function classifyProfile({ cacheDiscount, outputRatio } = {}) {
@@ -195,6 +203,10 @@ export function applyOutputControl(payload, outputControl) {
     const field = out.max_completion_tokens !== undefined ? 'max_completion_tokens' : 'max_tokens';
     const cur = Number(out[field]);
     out[field] = Number.isFinite(cur) && cur > 0 ? Math.min(cur, cap) : cap;
+  }
+  // limit reasoning: OpenRouter-style `reasoning.effort`; never override a client-chosen setting
+  if (outputControl.reasoningEffort && out.reasoning === undefined && out.reasoning_effort === undefined) {
+    out.reasoning = { effort: outputControl.reasoningEffort };
   }
   const hint = outputControl.conciseHint;
   if (hint && Array.isArray(out.messages)) {
