@@ -10,6 +10,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { compactJsonText, DEFAULT_STRIP_KEYS, DEFAULT_PRIORITY_KEYS } from './compact-json.js';
 
 export class ToolResultRetentionStore {
   constructor({
@@ -18,6 +19,11 @@ export class ToolResultRetentionStore {
     headChars = 700,
     tailChars = 500,
     maxEntries = 1000,
+    compactJson = true,
+    maxArrayItems = 20,
+    maxBatchChars = 4000,
+    stripKeys = DEFAULT_STRIP_KEYS,
+    priorityKeys = DEFAULT_PRIORITY_KEYS,
   } = {}) {
     this.dir = dir;
     this.maxInlineChars = maxInlineChars;
@@ -25,6 +31,22 @@ export class ToolResultRetentionStore {
     this.tailChars = tailChars;
     this.maxEntries = maxEntries;
     this.entries = new Map();
+    // lossless JSON slimming (runs before compression); UAO_COMPACT_JSON=0|1 overrides the option
+    const envCj = process.env.UAO_COMPACT_JSON;
+    this.compactJson = envCj === '0' || envCj === 'false' ? false : (envCj === '1' || envCj === 'true' ? true : compactJson !== false);
+    this.maxArrayItems = maxArrayItems;
+    this.maxBatchChars = maxBatchChars;
+    this.stripKeys = stripKeys;
+    this.priorityKeys = priorityKeys;
+    this.compactStats = { applied: 0, charsSaved: 0 };
+  }
+
+  /** Lossless JSON slimming of one tool output; returns the input untouched when disabled / not JSON / no gain. */
+  compact(text) {
+    if (!this.compactJson) return { text, changed: false, stats: { skipped: 'disabled' } };
+    const r = compactJsonText(text, { maxArrayItems: this.maxArrayItems, maxBatchChars: this.maxBatchChars, stripKeys: this.stripKeys, priorityKeys: this.priorityKeys });
+    if (r.changed) { this.compactStats.applied += 1; this.compactStats.charsSaved += r.stats.charsBefore - r.stats.charsAfter; }
+    return r;
   }
 
   retain({ toolName = 'tool', rawOutput, now = Date.now() }) {
