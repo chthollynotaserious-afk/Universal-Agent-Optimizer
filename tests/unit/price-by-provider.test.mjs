@@ -1,0 +1,120 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  ratesAt, observeProvider, resetProviderState, getPricingMetrics, providerPriceSpread, loadEnvPriceModels,
+} from '../../src/core/model-prices.js';
+import { resolveModelProfile } from '../../src/core/model-profile.js';
+import { UniversalAgentOptimizer } from '../../src/core/optimizer.js';
+
+const MODEL = 'deepseek/deepseek-v4.1-flash';
+const noEnv = {};
+const dir = mkdtempSync(join(tmpdir(), 'uao-prov-'));
+let seq = 0;
+
+// OpenRouter-style per-token USD. Wafer = cheapest node (top-level), Baidu = official-like.
+const WAFER = { prompt: '0.000000051', completion: '0.000000567', input_cache_read: '0.000000018' }; // 2.83x / 11.1x
+const BAIDU = { prompt: '0.00000015', completion: '0.0000006', input_cache_read: '0.000000003' }; // 50x / 4x
+
+function withTable(json, fn) {
+  const path = join(dir, `t${seq += 1}.json`);
+  writeFileSync(path, JSON.stringify(json));
+  const prev = process.env.UAO_PRICE_TABLE;
+  process.env.UAO_PRICE_TABLE = path;
+  resetProviderState();
+  const restore = () => {
+    if (prev === undefined) delete process.env.UAO_PRICE_TABLE; else process.env.UAO_PRICE_TABLE = prev;
+    resetProviderState();
+  };
+  let out;
+  try { out = fn(); } catch (e) { restore(); throw e; }
+  if (out && typeof out.then === 'function') return out.finally(restore);
+  restore();
+  return out;
+}
+const providersTable = { [MODEL]: { pricing: WAFER, providers: { wafer: { pricing: WAFER }, baidu: { pricing: BAIDU } } } };
+const silenceWarn = (fn) => {
+  const orig = console.warn; const lines = [];
+  console.warn = (m) => lines.push(String(m));
+  try { return { value: fn(), lines }; } finally { console.warn = orig; }
+};
+
+test('same model id, two providers -> different profiles', () => withTable(providersTable, () => {
+  const wafer = resolveModelProfile(MODEL, { env: noEnv, provider: 'wafer' });
+  const baidu = resolveModelProfile(MODEL, { env: noEnv, provider: 'Baidu' }); // case-insensitive
+  assert.equal(wafer.name, 'output-first');
+  assert.equal(baidu.name, 'cache-protect');
+  assert.equal(wafer.source, 'price-table:provider');
+  assert.ok(Math.abs(wafer.outputRatio - 11.12) < 0.05);
+  assert.ok(Math.abs(baidu.cacheDiscount - 50) < 0.01);
+  // rates follow the node too
+  assert.ok(Math.abs(ratesAt(MODEL, 0, undefined, 'baidu').cacheHit - 0.003) < 1e-9);
+  assert.ok(Math.abs(ratesAt(MODEL, 0, undefined, 'wafer').cacheHit - 0.018) < 1e-9);
+}));
+
+test('observed upstream provider drives the NEXT classification; unknown provider falls back to the wildcard', () => withTable(providersTable, () => {
+  const { value, lines } = silenceWarn(() => {
+    const first = resolveModelProfile(MODEL, { env: noEnv }); // nothing observed -> wildcard (Wafer) price
+    observeProvider(MODEL, 'baidu');
+    const second = resolveModelProfile(MODEL, { env: noEnv });
+    observeProvider(MODEL, 'some-new-node'); // not in the table -> wildcard again
+    const third = resolveModelProfile(MODEL, { env: noEnv });
+    return [first.name, second.name, third.name];
+  });
+  assert.deepEqual(value, ['output-first', 'cache-protect', 'output-first']);
+  assert.ok(lines.some((l) => l.includes('price spread')));
+}));
+
+test('optimizer.afterResponse reads response.provider and exposes pricing metrics', () => withTable(providersTable, async () => {
+  const opt = new UniversalAgentOptimizer({});
+  const ctx = { model: MODEL, conversationKey: 'c1', sessionId: 's1' };
+  const { lines } = silenceWarn(() => resolveModelProfile(MODEL, { env: noEnv }));
+  assert.equal(lines.length, 1);
+  await opt.afterResponse(ctx, { usage: { prompt_tokens: 10, completion_tokens: 5 }, provider: 'Baidu' });
+  assert.equal(resolveModelProfile(MODEL, { env: noEnv }).name, 'cache-protect');
+  assert.equal(opt.getMetrics().pricing.pricingProviderSpread, 1);
+  // a provider-less response (Anthropic) leaves the observation alone
+  await opt.afterResponse(ctx, { usage: { prompt_tokens: 10, completion_tokens: 5 } });
+  assert.equal(resolveModelProfile(MODEL, { env: noEnv }).name, 'cache-protect');
+}));
+
+test('spread > 2x warns and counts exactly once per model; <= 2x stays silent', () => withTable(providersTable, () => {
+  const { lines } = silenceWarn(() => {
+    for (let i = 0; i < 3; i += 1) { ratesAt(MODEL); resolveModelProfile(MODEL, { env: noEnv }); }
+  });
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /wafer, baidu/);
+  assert.equal(getPricingMetrics().pricingProviderSpread, 1);
+  // a known provider is not a silent pick -> no extra warning
+  const quiet = silenceWarn(() => { observeProvider(MODEL, 'baidu'); ratesAt(MODEL); });
+  assert.equal(quiet.lines.length, 0);
+
+  const close = { 'acme/m': { pricing: { prompt: '0.000001', completion: '0.000002', input_cache_read: '0.0000005' }, providers: { a: { pricing: { prompt: '0.0000015', completion: '0.000003', input_cache_read: '0.0000006' } } } } };
+  const path = join(dir, `t${seq += 1}.json`);
+  writeFileSync(path, JSON.stringify(close));
+  process.env.UAO_PRICE_TABLE = path;
+  try {
+    const q = silenceWarn(() => ratesAt('acme/m'));
+    assert.equal(q.lines.length, 0);
+    assert.ok(providerPriceSpread(loadEnvPriceModels()['acme/m']) <= 2);
+  } finally { delete process.env.UAO_PRICE_TABLE; }
+}));
+
+test('array listing with repeated id + provider field builds the provider dimension; UAO_PRICE_TABLE validation + STRICT intact', () => {
+  const list = { data: [
+    { id: MODEL, provider: 'wafer', pricing: WAFER },
+    { id: MODEL, provider: 'baidu', pricing: BAIDU },
+  ] };
+  withTable(list, () => {
+    assert.equal(resolveModelProfile(MODEL, { env: noEnv, provider: 'baidu' }).name, 'cache-protect');
+    assert.equal(resolveModelProfile(MODEL, { env: noEnv, provider: 'wafer' }).name, 'output-first');
+  });
+  const path = join(dir, `t${seq += 1}.json`);
+  writeFileSync(path, JSON.stringify({ x: { pricing: { prompt: 'abc', completion: '1' }, providers: { p: { pricing: { prompt: '1', completion: '1' } } } } }));
+  process.env.UAO_PRICE_TABLE = path;
+  try { assert.throws(() => loadEnvPriceModels(), /invalid prompt/); } finally { delete process.env.UAO_PRICE_TABLE; }
+  process.env.UAO_PRICE_STRICT = '1';
+  try { assert.throws(() => ratesAt('nope/never-heard-of-it', 0, undefined, 'baidu'), /UAO_PRICE_STRICT/); } finally { delete process.env.UAO_PRICE_STRICT; }
+});

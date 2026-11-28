@@ -289,8 +289,23 @@ function finiteRate(v, label, id) {
 // Accepts { cacheMiss, cacheHit, cacheWrite, output } (USD per 1M tokens) or an
 // OpenRouter-style pricing object { prompt, completion, input_cache_read, input_cache_write }
 // (string/number USD per single token, scaled x1e6 here); the latter may sit under `pricing`.
-function parseExternalEntry(id, raw) {
+function parseExternalEntry(id, raw, { allowProviders = true } = {}) {
   if (!raw || typeof raw !== 'object') throw new Error(`UAO_PRICE_TABLE: entry for "${id}" must be an object`);
+  // Optional second dimension: { providers: { "<node>": <pricing> } }. Top-level pricing = model wildcard
+  // (falls back to the first provider when absent).
+  let providers = null;
+  if (allowProviders && raw.providers && typeof raw.providers === 'object') {
+    providers = {};
+    for (const [name, pr] of Object.entries(raw.providers)) {
+      providers[name] = parseExternalEntry(`${id}@${name}`, pr, { allowProviders: false });
+    }
+  }
+  const hasTop = raw.pricing || ['prompt', 'completion', 'cacheMiss', 'output'].some((k) => Object.hasOwn(raw, k));
+  if (providers && !hasTop) {
+    const first = Object.values(providers)[0];
+    if (!first) throw new Error(`UAO_PRICE_TABLE: entry for "${id}" has empty providers and no pricing`);
+    return { ...first, label: `${id} (UAO_PRICE_TABLE)`, providers };
+  }
   const p = raw.pricing && typeof raw.pricing === 'object' ? raw.pricing : raw;
   let miss; let hit; let write; let out;
   if (Object.hasOwn(p, 'prompt') || Object.hasOwn(p, 'completion')) {
@@ -309,6 +324,7 @@ function parseExternalEntry(id, raw) {
     label: `${id} (UAO_PRICE_TABLE)`,
     provider: 'custom',
     off: per1M(miss, hit, out, { cacheWrite: write }),
+    ...(providers ? { providers } : {}),
   };
 }
 
@@ -330,7 +346,14 @@ export function loadEnvPriceModels() {
   if (list) {
     for (const item of list) {
       if (!item || typeof item.id !== 'string') throw new Error('UAO_PRICE_TABLE: array entries need a string "id"');
-      models[item.id] = parseExternalEntry(item.id, item);
+      const node = typeof item.provider === 'string' && item.provider ? item.provider : null;
+      const parsed = parseExternalEntry(item.id, item);
+      if (!node) {
+        models[item.id] = { ...parsed, ...(models[item.id]?.providers ? { providers: models[item.id].providers } : {}) };
+      } else {
+        const cur = models[item.id] || { ...parsed, label: `${item.id} (UAO_PRICE_TABLE)` };
+        models[item.id] = { ...cur, providers: { ...(cur.providers || {}), [node]: parsed } };
+      }
     }
   } else if (json && typeof json === 'object') {
     for (const [id, raw] of Object.entries(json)) models[id] = parseExternalEntry(id, raw);
@@ -352,7 +375,76 @@ function effectiveModels(base) {
   return merged;
 }
 
-function resolveModelEntry(model, table = DEFAULT_PRICE_TABLE) {
+// ---- (model, provider) resolution -------------------------------------------------------------
+// Lookup order: (model, provider) exact -> model wildcard (top-level entry) -> vendor hint (model-profile.js).
+const observedProviders = new Map(); // model key -> upstream node name actually serving it
+const spreadWarned = new Set();
+const pricingMetrics = { pricingProviderSpread: 0 };
+const modelKey = (m) => String(m || '').trim().toLowerCase();
+
+/** Record the node that actually answered (OpenRouter top-level `provider`); next resolution uses its price. */
+export function observeProvider(model, provider) {
+  const k = modelKey(model);
+  const p = typeof provider === 'string' ? provider.trim() : '';
+  if (!k || !p) return false;
+  observedProviders.set(k, p);
+  return true;
+}
+export function getObservedProvider(model) { return observedProviders.get(modelKey(model)) || null; }
+export function resetProviderState() { observedProviders.clear(); spreadWarned.clear(); pricingMetrics.pricingProviderSpread = 0; }
+export function getPricingMetrics() { return { ...pricingMetrics }; }
+
+function providerEntry(entry, provider) {
+  const map = entry?.providers;
+  if (!map || !provider) return null;
+  if (map[provider]) return map[provider];
+  const lower = String(provider).toLowerCase();
+  for (const [k, e] of Object.entries(map)) if (k.toLowerCase() === lower) return e;
+  return null;
+}
+
+/** Max/min price ratio across the model's nodes (wildcard + providers), over miss/hit/output. 1 = no spread. */
+export function providerPriceSpread(entry) {
+  if (!entry?.providers) return 1;
+  const nodes = [entry, ...Object.values(entry.providers)].map((e) => e?.off).filter(Boolean);
+  let spread = 1;
+  for (const f of ['cacheMiss', 'cacheHit', 'output']) {
+    const v = nodes.map((n) => Number(n[f])).filter((x) => x > 0);
+    if (v.length > 1) spread = Math.max(spread, Math.max(...v) / Math.min(...v));
+  }
+  return spread;
+}
+
+const SPREAD_LIMIT = 2;
+function noteSpread(model, entry) {
+  const spread = providerPriceSpread(entry);
+  if (spread <= SPREAD_LIMIT) return;
+  const k = modelKey(model);
+  if (spreadWarned.has(k)) return;
+  spreadWarned.add(k);
+  pricingMetrics.pricingProviderSpread += 1;
+  console.warn(`[uao] price spread: model "${model}" has providers priced ${spread.toFixed(1)}x apart (${Object.keys(entry.providers).join(', ')}); `
+    + 'provider unknown so the model-level price is used and the profile may be wrong. Set the provider or UAO_MODEL_PROFILE.');
+}
+
+/** Pick the provider-specific price when the provider is known; otherwise warn on a wide spread and keep the wildcard. */
+export function applyProvider(entry, model, provider) {
+  if (!entry?.providers) return { entry, providerResolved: false };
+  const p = provider || getObservedProvider(model);
+  const hit = providerEntry(entry, p);
+  if (hit) return { entry: { ...hit, providers: entry.providers }, providerResolved: true, provider: p };
+  noteSpread(model, entry);
+  return { entry, providerResolved: false };
+}
+
+function resolveModelEntry(model, table = DEFAULT_PRICE_TABLE, provider = null) {
+  const r = resolveBase(model, table);
+  if (r.unknownModel) return r;
+  const a = applyProvider(r.entry, model, provider);
+  return a.providerResolved ? { ...r, entry: a.entry, estimated: false, provider: a.provider } : r;
+}
+
+function resolveBase(model, table = DEFAULT_PRICE_TABLE) {
   const models = effectiveModels(table?.models || DEFAULT_PRICE_TABLE.models);
   const key = String(model || '').trim();
   if (key && models[key]) return { entry: models[key], estimated: false };
@@ -412,8 +504,8 @@ function resolveModelEntry(model, table = DEFAULT_PRICE_TABLE) {
   };
 }
 
-export function ratesAt(model, at = Date.now(), table = DEFAULT_PRICE_TABLE) {
-  const { entry, estimated, unknownModel = false } = resolveModelEntry(model, table);
+export function ratesAt(model, at = Date.now(), table = DEFAULT_PRICE_TABLE, provider = null) {
+  const { entry, estimated, unknownModel = false } = resolveModelEntry(model, table, provider);
   const peak = isPeakAt(at, table);
   const base = entry?.off || per1M(0, 0, 0);
   const mult = peak ? (Number(table?.peakMultiplier) || 1) : 1;
@@ -434,9 +526,9 @@ export function ratesAt(model, at = Date.now(), table = DEFAULT_PRICE_TABLE) {
   };
 }
 
-export function priceUsage(rawUsage, { model, at = Date.now(), table = DEFAULT_PRICE_TABLE } = {}) {
+export function priceUsage(rawUsage, { model, at = Date.now(), table = DEFAULT_PRICE_TABLE, provider = null } = {}) {
   const buckets = normalizeUsage(rawUsage);
-  const rates = ratesAt(model, at, table);
+  const rates = ratesAt(model, at, table, provider);
   const scale = 1 / 1_000_000;
 
   const rawCostVal = rawUsage && typeof rawUsage === 'object'

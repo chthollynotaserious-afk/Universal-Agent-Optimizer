@@ -14,10 +14,11 @@
  * Anything between the tiers (e.g. discount 2-3x) is treated as cache-protect: never rewriting
  * history is the conservative choice.
  *
+ * Price tables may carry per-provider nodes; the node that actually served the last response (observeProvider) is used.
  * Override with UAO_MODEL_PROFILE="model=profile,vendor=profile" (e.g. "kimi-k3=output-first,gemini=cache-protect").
  */
 
-import { DEFAULT_PRICE_TABLE, ratesAt, loadEnvPriceModels } from './model-prices.js';
+import { DEFAULT_PRICE_TABLE, ratesAt, loadEnvPriceModels, applyProvider } from './model-prices.js';
 
 /** UAO_REASONING_MAX_TOKENS=0|off|false|none => never touch the client's reasoning fields. */
 function reasoningOff(v = process.env.UAO_REASONING_MAX_TOKENS) { return v !== undefined && /^(0|off|false|none|disabled?)$/i.test(String(v).trim()); }
@@ -166,17 +167,20 @@ function customPriceEntry(model, table) {
  *   UAO_MODEL_PROFILE / overrides  >  caller-injected prices (UAO_PRICE_TABLE, custom table)
  *   >  measured vendor hints  >  built-in default table  >  aggressive (no evidence)
  */
-export function resolveModelProfile(model, { table = DEFAULT_PRICE_TABLE, overrides, env = process.env } = {}) {
+export function resolveModelProfile(model, { table = DEFAULT_PRICE_TABLE, overrides, env = process.env, provider = null } = {}) {
   // programmatic overrides first so they beat the environment
   const ordered = [...parseProfileOverrides(overrides), ...parseProfileOverrides(env?.UAO_MODEL_PROFILE)];
   const forced = overrideFor(model, ordered);
   const make = (name, source, ratios = {}) => ({ ...PROFILES[name], source, ...ratios });
   if (forced) return make(forced, 'override');
 
-  const custom = customPriceEntry(model, table);
+  // price-table entries may carry per-provider nodes: (model, provider) exact -> model wildcard -> hints below
+  const found = customPriceEntry(model, table);
+  const picked = found ? applyProvider(found, String(model || '').trim(), provider) : null;
+  const custom = picked?.entry;
   if (custom?.off) {
     const ratios = ratiosFromRates(custom.off);
-    return make(classifyProfile(ratios), 'price-table', ratios);
+    return make(classifyProfile(ratios), picked.providerResolved ? 'price-table:provider' : 'price-table', ratios);
   }
 
   const full = String(model || '').trim();
@@ -187,7 +191,7 @@ export function resolveModelProfile(model, { table = DEFAULT_PRICE_TABLE, overri
   }
 
   try {
-    const rates = ratesAt(full, Date.now(), table);
+    const rates = ratesAt(full, Date.now(), table, provider);
     if (!rates.unknownModel) {
       const ratios = ratiosFromRates(rates);
       return make(classifyProfile(ratios), 'default-table', ratios);

@@ -12,7 +12,7 @@
  */
 
 import crypto from 'node:crypto';
-import { DEFAULT_PRICE_TABLE } from './model-prices.js';
+import { DEFAULT_PRICE_TABLE, observeProvider, getPricingMetrics } from './model-prices.js';
 import { estimateTokens } from './cache-economics.js';
 import { resolveModelProfile } from './model-profile.js';
 import { extractCacheUsage, resolveCacheGuards } from './cache-guard.js';
@@ -314,6 +314,10 @@ export class UniversalAgentOptimizer {
       ts: now,
     });
 
+    // (model, provider) pricing: remember which upstream node answered so the NEXT request is classified on its real price
+    // (OpenRouter returns it as top-level provider; Anthropic has none -> skipped).
+    observeProvider(ctx.model || 'deepseek-chat', response.upstreamProvider ?? response.provider);
+
     st.lastInputTokens = entry.buckets.cacheMiss + entry.buckets.cacheHit + entry.buckets.cacheWrite;
     st.observedCacheHitTokens += entry.buckets.cacheHit || 0;
     this._observeCacheHit(st, response.usage, entry);
@@ -389,6 +393,7 @@ export class UniversalAgentOptimizer {
       profiles: { ...this.profileCounts },
       guards: { ...this.guardCounts },
       cacheGuards: { ...this.cacheGuardCounts },
+      pricing: getPricingMetrics(),
       retention: { ...this.retentionStore.compactStats },
       auditCount: this.auditLog.entries.length,
     };
