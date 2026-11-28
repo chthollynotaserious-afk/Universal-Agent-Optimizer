@@ -16,6 +16,7 @@
     "./core/optimizer": "./src/core/optimizer.js",
     "./core/cache-economics": "./src/core/cache-economics.js",
     "./core/model-prices": "./src/core/model-prices.js",
+    "./core/model-profile": "./src/core/model-profile.js",
     "./core/session-lifecycle": "./src/core/session-lifecycle.js",
     "./core/invocation-controller": "./src/core/invocation-controller.js",
     "./core/tool-governance": "./src/core/tool-governance.js",

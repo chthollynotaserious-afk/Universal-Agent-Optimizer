@@ -2,6 +2,7 @@
  * OpenAI-Compatible Adapter (OpenAI, DeepSeek, LiteLLM Proxy, Local vLLM)
  */
 import { BaseAgentAdapter } from './base.js';
+import { applyOutputControl } from '../core/model-profile.js';
 
 export class OpenAICompatibleAdapter extends BaseAgentAdapter {
   constructor({ optimizer, provider = 'openai' } = {}) {
@@ -42,7 +43,7 @@ export class OpenAICompatibleAdapter extends BaseAgentAdapter {
     }
     outMessages.push(...prepared.messages);
 
-    const outPayload = {
+    let outPayload = {
       ...payload,
       messages: outMessages,
       ...(prepared.tools.length > 0 ? { tools: prepared.tools } : {}),
@@ -50,6 +51,9 @@ export class OpenAICompatibleAdapter extends BaseAgentAdapter {
     if (prepared.tools.length === 0 && payload.tools) {
       delete outPayload.tools;
     }
+
+    // output-first profile: input untouched, constrain output only
+    if (prepared.outputControl) outPayload = applyOutputControl(outPayload, prepared.outputControl);
 
     return { payload: outPayload, prepared };
   }

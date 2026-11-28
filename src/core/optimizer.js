@@ -11,8 +11,10 @@
  *   - Token Ledger, Cost Tracker, Cache Tracker & Audit Log
  */
 
+import crypto from 'node:crypto';
 import { DEFAULT_PRICE_TABLE } from './model-prices.js';
 import { estimateTokens } from './cache-economics.js';
+import { resolveModelProfile } from './model-profile.js';
 import { SessionLifecycleController } from './session-lifecycle.js';
 import { InvocationController } from './invocation-controller.js';
 import { ToolGovernance } from './tool-governance.js';
@@ -58,6 +60,7 @@ export class UniversalAgentOptimizer {
     });
     this.costTracker = config.costTracker || new CostTracker({ priceTable: this.priceTable });
     this.cacheTracker = config.cacheTracker || new CacheTracker();
+    this.profileCounts = {};
 
     // Runtime per-conversation state
     this.globalState = { sessions: {}, sessionHistory: {} };
@@ -74,6 +77,7 @@ export class UniversalAgentOptimizer {
         pendingHandoff: null,
         recentMessages: [],
         lastInputTokens: 0,
+        frozenToolOutputs: new Map(),
       };
       this.conversationStates.set(key, st);
     }
@@ -132,17 +136,41 @@ export class UniversalAgentOptimizer {
     const stateSignals = await this.stateProvider.getContextSignals({ conversationKey: key, now });
 
     // 5. Retain / compress oversized tool messages safely
+    //    Behaviour depends on the per-model profile (see model-profile.js):
+    //      aggressive    -> compress on every request (legacy)
+    //      cache-protect -> compress once before first send, then reuse the frozen result byte-for-byte
+    //      output-first  -> leave input untouched
+    const profile = resolveModelProfile(ctx.model || 'deepseek-chat', {
+      table: this.priceTable,
+      overrides: this.config.modelProfile,
+    });
+    this.profileCounts[profile.name] = (this.profileCounts[profile.name] || 0) + 1;
     const messages = [];
     for (const msg of (ctx.messages || [])) {
-      if (msg.role === 'tool' && typeof msg.content === 'string' && msg.content.length > this.retentionStore.maxInlineChars) {
-        const comp = await this.compressor.compressOnce(msg.content, {
-          contentType: 'tool_output',
-          model: ctx.model || 'deepseek-chat',
-          alreadyCompressedBy: msg._compressedBy || null,
-        });
-        messages.push({ ...msg, content: comp.content, _compressedBy: comp.compressedBy || null });
-      } else {
+      const eligible = msg.role === 'tool' && typeof msg.content === 'string'
+        && msg.content.length > this.retentionStore.maxInlineChars;
+      if (!eligible || profile.toolOutput === 'none') {
         messages.push(msg);
+        continue;
+      }
+      const compressOne = () => this.compressor.compressOnce(msg.content, {
+        contentType: 'tool_output',
+        model: ctx.model || 'deepseek-chat',
+        alreadyCompressedBy: msg._compressedBy || null,
+      });
+      if (profile.toolOutput === 'freeze') {
+        const frozenKey = `${msg.tool_call_id || ''}:${crypto.createHash('sha256').update(msg.content, 'utf8').digest('hex').slice(0, 24)}`;
+        let frozen = st.frozenToolOutputs.get(frozenKey);
+        if (!frozen) {
+          const comp = await compressOne();
+          frozen = { content: comp.content, compressedBy: comp.compressedBy || null };
+          if (st.frozenToolOutputs.size >= 2000) st.frozenToolOutputs.delete(st.frozenToolOutputs.keys().next().value);
+          st.frozenToolOutputs.set(frozenKey, frozen);
+        }
+        messages.push({ ...msg, content: frozen.content, _compressedBy: frozen.compressedBy });
+      } else {
+        const comp = await compressOne();
+        messages.push({ ...msg, content: comp.content, _compressedBy: comp.compressedBy || null });
       }
     }
 
@@ -164,6 +192,8 @@ export class UniversalAgentOptimizer {
       emittedItems: dedup.emittedItems,
       stateSignals,
       messages,
+      profile,
+      outputControl: profile.outputControl ? { ...profile.outputControl, ...(this.config.outputControl || {}) } : null,
       tools: toolDecision.tools,
       toolGovernance: toolDecision,
       cacheCheck,
@@ -273,6 +303,7 @@ export class UniversalAgentOptimizer {
       ledger: this.ledger.summary(),
       costComparison: this.costTracker.report(),
       cache: this.cacheTracker.stats(),
+      profiles: { ...this.profileCounts },
       auditCount: this.auditLog.entries.length,
     };
   }
