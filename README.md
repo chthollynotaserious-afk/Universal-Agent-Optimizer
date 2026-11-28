@@ -23,7 +23,7 @@ provider-side cache wobble cannot masquerade as a saving.
 
 | Model | Volume ↓ | Bill ↓ | n (base/UAO) | Notes |
 |---|---:|---:|---:|---|
-| `deepseek-v4-pro` | −27.3 % | **−56.9 %** | 3/3 | bill wins, volume only −27 % |
+| `deepseek-v4-pro` | −27.3 % | **−56.9 %** | 3/3 | bill wins, volume only −27 %; high variance — one UAO run cost 3× the other two, dropping it gives −75 %, so read the range as −57 %…−75 % |
 | `glm-5.3` | −2.7 % | −39.7 % | 2/2 | almost all of the win is cache survival |
 | `claude-haiku-5.5` | −39.5 % | −32.5 % | 2/2 | |
 | `seed-2-1-turbo` | −38.1 % | −32.3 % | 3/3 | |
