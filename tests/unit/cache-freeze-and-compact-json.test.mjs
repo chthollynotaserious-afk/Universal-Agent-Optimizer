@@ -163,15 +163,15 @@ test('compact json: strips falsy/empty keys, duplicate text, media aliases; whit
   assertLossless(orig, comp, '$', WL);
 });
 
-test('compact json: arrays are truncated with an explicit {truncated:n} marker, priority items survive, order kept', () => {
+test('compact json: over budget, arrays are truncated with an explicit {truncated:n} marker, priority items survive, order kept', () => {
   const items = Array.from({ length: 50 }, (_, i) => ({ i, msg: `row ${i}`, ...(i === 41 ? { error: 'boom' } : {}) }));
   const orig = { rows: items, keep: Array.from({ length: 30 }, (_, i) => i) };
-  const r = compactJsonText(JSON.stringify(orig), { maxArrayItems: 20, maxBatchChars: 0, stripKeys: [...WL, 'keep'] });
+  const r = compactJsonText(JSON.stringify(orig), { maxArrayItems: 20, maxBatchChars: 600, stripKeys: [...WL, 'keep'] });
   const comp = JSON.parse(r.text);
-  assert.equal(comp.rows.length, 21);
-  assert.deepEqual(comp.rows[20], { truncated: 30 });
+  assert.ok(r.text.length <= 600, 'fits budget');
+  assert.equal(comp.rows.at(-1).truncated, 50 - (comp.rows.length - 1));
   assert.ok(comp.rows.some((x) => x.error === 'boom'), 'error row ranked first and kept');
-  const idx = comp.rows.slice(0, 20).map((x) => x.i);
+  const idx = comp.rows.slice(0, -1).map((x) => x.i);
   assert.deepEqual(idx, [...idx].sort((a, b) => a - b), 'original order preserved');
   assert.equal(comp.keep.length, 30, 'whitelisted key arrays are never truncated');
   assertLossless(orig, comp, '$', [...WL, 'keep']);
@@ -243,5 +243,24 @@ test('compact json: first-pass cap marker and budget drops merge into one truthf
   const r = compactJsonText(JSON.stringify(orig), { maxArrayItems: 30, maxBatchChars: 800 });
   const comp = JSON.parse(r.text);
   assert.equal(comp.rows.filter((x) => 'truncated' in x).length, 1);
+  assertLossless(orig, comp, '$', WL);
+});
+
+test('compact json: 60-item array with ample budget is NOT cut at all (maxArrayItems is not a truncation point)', () => {
+  const orig = { rows: Array.from({ length: 60 }, (_, i) => ({ i, msg: `m${i}`, flag: false })) };
+  const r = compactJsonText(JSON.stringify(orig, null, 2), { maxArrayItems: 20, maxBatchChars: 100000 });
+  const comp = JSON.parse(r.text);
+  assert.equal(comp.rows.length, 60);
+  assert.ok(!comp.rows.some((x) => 'truncated' in x));
+  assert.equal(r.stats.truncatedItems, 0);
+  assertLossless(orig, comp, '$', WL);
+});
+
+test('compact json: tight budget cuts with marker, error items are never dropped while others remain', () => {
+  const orig = { rows: Array.from({ length: 60 }, (_, i) => ({ i, pad: 'p'.repeat(50), ...(i % 20 === 7 ? { error: `e${i}` } : {}) })) };
+  const r = compactJsonText(JSON.stringify(orig), { maxArrayItems: 20, maxBatchChars: 1000 });
+  const comp = JSON.parse(r.text);
+  assert.ok(comp.rows.length < 61 && comp.rows.at(-1).truncated > 0);
+  assert.deepEqual(comp.rows.filter((x) => x.error).map((x) => x.error), ['e7', 'e27', 'e47']);
   assertLossless(orig, comp, '$', WL);
 });

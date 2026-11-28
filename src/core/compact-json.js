@@ -6,8 +6,9 @@
  *   2. duplicate text-like keys (text / plain / plain_text / tail) -> one copy kept
  *      (identical value, or `tail` that is a suffix of an already-kept text field)
  *   3. media URL aliases (thumbnail_url / preview_url / download_url / raw_url / original_url ...) equal to a sibling url
- *   4. arrays longer than maxArrayItems -> highest-priority items kept (original order), plus a trailing
+ *   4. (budget-driven only) when the slimmed result exceeds maxBatchChars: arrays lose items, lowest priority first, plus a trailing
  *      `{"truncated": <omitted count>}` marker. Priority = item carries one of priorityKeys with a truthy value.
+ *      Within budget NOTHING is cut, however long an array is; maxArrayItems is no longer a truncation point (kept as an option for compatibility).
  *   5. pretty-print whitespace
  * maxBatchChars = total character budget of the slimmed result: when exceeded, items are dropped lowest priority first
  *    (priority items last, later items first, every non-whitelisted array keeps >= 1 item), each cut array carrying/raising its
@@ -27,25 +28,10 @@ const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArr
 const isEmpty = (v) => v === false || v === '' || (Array.isArray(v) && v.length === 0)
   || (isPlainObject(v) && Object.keys(v).length === 0);
 
-function pickItems(arr, max, priorityKeys) {
-  const idx = arr.map((_, i) => i);
-  const hot = (v) => isPlainObject(v) && priorityKeys.some((k) => v[k] !== undefined && v[k] !== null && !isEmpty(v[k]) && v[k] !== 0);
-  const ranked = [...idx].sort((a, b) => (hot(arr[b]) ? 1 : 0) - (hot(arr[a]) ? 1 : 0) || a - b);
-  return ranked.slice(0, max).sort((a, b) => a - b).map((i) => arr[i]);
-}
-
 function walk(v, o, st, whitelisted = false) {
   if (Array.isArray(v)) {
     let items = v.map((x) => walk(x, o, st));
     if (whitelisted) st.protectedArrays.add(items);
-    if (!whitelisted && items.length > o.maxArrayItems) {
-      const omitted = items.length - o.maxArrayItems;
-      items = pickItems(items, o.maxArrayItems, o.priorityKeys);
-      const marker = { truncated: omitted };
-      st.markers.add(marker);
-      items.push(marker);
-      st.truncatedItems += omitted;
-    }
     return items;
   }
   if (!isPlainObject(v)) return v;
