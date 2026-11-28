@@ -92,10 +92,12 @@ export class ToolResultRetentionStore {
 
     const head = text.slice(0, this.headChars).trimEnd();
     const tail = text.slice(-this.tailChars).trimStart();
+    const omittedChars = Math.max(0, text.length - head.length - tail.length);
     const inlineText = [
       `[Retained Tool Output: refId=${refId}, tool=${toolName}, chars=${text.length}, lines=${lines.length}, sha256=${sha256.slice(0, 10)}]`,
       '--- HEAD ---',
       head,
+      `--- MIDDLE OMITTED: ${omittedChars} chars (this is NOT the full output) ---`,
       '--- TAIL ---',
       tail,
       `[Use retrieveToolResult("${refId}", { startLine, endLine, query }) to inspect omitted middle lines.]`,

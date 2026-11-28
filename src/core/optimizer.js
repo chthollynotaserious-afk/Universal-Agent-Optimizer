@@ -168,11 +168,20 @@ export class UniversalAgentOptimizer {
     const isEligible = (msg) => msg.role === 'tool' && typeof msg.content === 'string'
       && msg.content.length > this.retentionStore.maxInlineChars;
     // B: lossless JSON slimming first, then the (lossy) compressor on the slimmed text
-    const compressMsg = (msg) => this.compressor.compressOnce(this.retentionStore.compact(msg.content, profile.name).text, {
-      contentType: 'tool_output',
-      model: ctx.model || 'deepseek-chat',
-      alreadyCompressedBy: msg._compressedBy || null,
-    });
+    const compressMsg = (msg) => {
+      const slim = this.retentionStore.compact(msg.content, profile.name).text;
+      // Threshold separation: maxInlineChars gates the ORIGINAL size only. Once the lossless slim pass
+      // already fits, handing the shrunken text to a coarser (head/tail) compressor can only cut into
+      // real content for a few bytes of gain - it used to delete mid-content facts. Stop here.
+      if (slim.length <= this.retentionStore.maxInlineChars) {
+        return { ok: true, applied: slim !== msg.content, content: slim, compressedBy: null, tokensSaved: 0 };
+      }
+      return this.compressor.compressOnce(slim, {
+        contentType: 'tool_output',
+        model: ctx.model || 'deepseek-chat',
+        alreadyCompressedBy: msg._compressedBy || null,
+      });
+    };
 
     // cache-protect min-prefix guard: decide ONCE per not-yet-frozen tool output. If compressing would push the
     // whole prompt under the provider's implicit-cache threshold (and cache evidence exists), freeze the ORIGINAL.

@@ -285,3 +285,48 @@ export function missingProtectedLines(raw, compressed, { patterns = DEFAULT_PROT
 }
 
 export const PROTECTED_BLOCK_HEADER = '[Protected lines (IDs/paths/ports/hashes) preserved verbatim:]';
+
+/**
+ * Like missingProtectedLines, but scans the RAW STRING instead of splitting on newlines.
+ *
+ * Why this exists: a single-line 10 KB JSON payload is one "line". The line-based scan above
+ * skips anything longer than maxLineChars, so protection silently did nothing on exactly the
+ * payloads (MCP dumps, minified JSON) where compression does the most damage.
+ */
+export function missingProtectedSpans(raw, compressed, {
+  patterns = DEFAULT_PROTECTED_PATTERNS,
+  maxSpans = 40,
+  contextChars = 60,
+  maxSpanChars = 400,
+} = {}) {
+  const src = String(raw ?? '');
+  const have = String(compressed ?? '');
+  const seen = new Set();
+  const out = [];
+  for (const p of patterns) {
+    const flags = p.flags.includes('g') ? p.flags : `${p.flags}g`;
+    const re = new RegExp(p.source, flags);
+    let m = re.exec(src);
+    while (m !== null) {
+      const hit = m[0];
+      if (hit.length === 0) {
+        re.lastIndex += 1;
+        m = re.exec(src);
+        continue;
+      }
+      const start = Math.max(0, m.index - contextChars);
+      const end = Math.min(src.length, m.index + hit.length + contextChars);
+      const span = src.slice(start, end).replace(/\s+/g, ' ').trim();
+      if (span && span.length <= maxSpanChars && !seen.has(span)) {
+        seen.add(span);
+        if (!have.includes(hit)) {
+          out.push(span);
+          if (out.length >= maxSpans) return out;
+        }
+      }
+      if (re.lastIndex === m.index) re.lastIndex += 1;
+      m = re.exec(src);
+    }
+  }
+  return out;
+}
