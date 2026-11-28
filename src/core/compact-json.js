@@ -9,6 +9,9 @@
  *   4. arrays longer than maxArrayItems -> highest-priority items kept (original order), plus a trailing
  *      `{"truncated": <omitted count>}` marker. Priority = item carries one of priorityKeys with a truthy value.
  *   5. pretty-print whitespace
+ * maxBatchChars = total character budget of the slimmed result: when exceeded, items are dropped lowest priority first
+ *    (priority items last, later items first, every non-whitelisted array keeps >= 1 item), each cut array carrying/raising its
+ *    {"truncated": n} marker.
  * Keys in `stripKeys` are never removed and arrays under them are never truncated.
  * Non-JSON input, or JSON with integers beyond 2^53 (would not round-trip), is returned unchanged.
  */
@@ -34,10 +37,13 @@ function pickItems(arr, max, priorityKeys) {
 function walk(v, o, st, whitelisted = false) {
   if (Array.isArray(v)) {
     let items = v.map((x) => walk(x, o, st));
+    if (whitelisted) st.protectedArrays.add(items);
     if (!whitelisted && items.length > o.maxArrayItems) {
       const omitted = items.length - o.maxArrayItems;
       items = pickItems(items, o.maxArrayItems, o.priorityKeys);
-      items.push({ truncated: omitted });
+      const marker = { truncated: omitted };
+      st.markers.add(marker);
+      items.push(marker);
       st.truncatedItems += omitted;
     }
     return items;
@@ -65,6 +71,52 @@ function walk(v, o, st, whitelisted = false) {
   return out;
 }
 
+/** Drop lowest-priority items (in place) until JSON.stringify(tree) fits o.maxBatchChars; returns the final text. */
+function shrinkToBudget(tree, out, o, st) {
+  const arrays = [];
+  const collect = (v) => {
+    if (Array.isArray(v)) {
+      if (!st.protectedArrays.has(v)) arrays.push(v);
+      v.forEach(collect);
+    } else if (isPlainObject(v)) Object.values(v).forEach(collect);
+  };
+  collect(tree);
+  const hot = (x) => isPlainObject(x) && o.priorityKeys.some((k) => x[k] !== undefined && x[k] !== null && !isEmpty(x[k]) && x[k] !== 0);
+  const realItems = (a) => a.filter((x) => !st.markers.has(x));
+  const cands = [];
+  for (const arr of arrays) {
+    const real = realItems(arr);
+    real.forEach((item, i) => cands.push({ arr, item, hot: hot(item) ? 1 : 0, fromEnd: real.length - 1 - i }));
+  }
+  cands.sort((a, b) => a.hot - b.hot || a.fromEnd - b.fromEnd);
+  const left = new Map(arrays.map((a) => [a, realItems(a).length]));
+  const dropped = new Set();
+  const touched = new Set();
+  let est = out.length;
+  for (const c of cands) {
+    if (est <= o.maxBatchChars) break;
+    if (left.get(c.arr) <= 1) continue; // every array keeps at least one item
+    left.set(c.arr, left.get(c.arr) - 1);
+    dropped.add(c.item);
+    est -= JSON.stringify(c.item).length + 1;
+    if (!touched.has(c.arr) && !c.arr.some((x) => st.markers.has(x))) est += 20; // new marker overhead
+    touched.add(c.arr);
+  }
+  let any = false;
+  for (const arr of arrays) {
+    const gone = arr.filter((x) => dropped.has(x)).length;
+    if (!gone) continue;
+    any = true;
+    st.truncatedItems += gone;
+    const prior = arr.find((x) => st.markers.has(x));
+    const marker = { truncated: gone + (prior ? prior.truncated : 0) };
+    st.markers.add(marker);
+    arr.splice(0, arr.length, ...arr.filter((x) => !dropped.has(x) && !st.markers.has(x)), marker);
+  }
+  const text = JSON.stringify(tree);
+  // marker overhead is estimated above: re-run until it fits or nothing is left to drop
+  return any && text.length > o.maxBatchChars ? shrinkToBudget(tree, text, o, st) : text;
+}
 /**
  * @returns {{text:string, changed:boolean, stats:object}}
  */
@@ -83,18 +135,15 @@ export function compactJsonText(text, options = {}) {
   let parsed;
   try { parsed = JSON.parse(trimmed); } catch { return unchanged('not_json'); }
 
-  let best = null;
-  // If still above maxBatchChars after compaction, tighten the array cap (halving, floor 3); every cut stays marked.
-  for (let cap = o.maxArrayItems; ; cap = Math.max(3, Math.floor(cap / 2))) {
-    const st = { strippedEmpty: 0, strippedDuplicate: 0, strippedMediaUrl: 0, truncatedItems: 0 };
-    const out = JSON.stringify(walk(parsed, { ...o, maxArrayItems: cap }, st));
-    best = { out, st, cap };
-    if (!(o.maxBatchChars > 0) || out.length <= o.maxBatchChars || cap <= 3) break;
-  }
+  const st = { strippedEmpty: 0, strippedDuplicate: 0, strippedMediaUrl: 0, truncatedItems: 0, protectedArrays: new WeakSet(), markers: new WeakSet() };
+  const tree = walk(parsed, o, st);
+  let out = JSON.stringify(tree);
+  if (o.maxBatchChars > 0 && out.length > o.maxBatchChars) out = shrinkToBudget(tree, out, o, st);
+  const best = { out, st };
   if (best.out.length >= text.length) return unchanged('no_gain');
   return {
     text: best.out,
     changed: true,
-    stats: { ...best.st, arrayCap: best.cap, charsBefore: text.length, charsAfter: best.out.length },
+    stats: { strippedEmpty: st.strippedEmpty, strippedDuplicate: st.strippedDuplicate, strippedMediaUrl: st.strippedMediaUrl, truncatedItems: st.truncatedItems, arrayCap: o.maxArrayItems, charsBefore: text.length, charsAfter: best.out.length },
   };
 }

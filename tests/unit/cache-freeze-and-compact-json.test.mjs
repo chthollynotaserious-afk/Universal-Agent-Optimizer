@@ -212,3 +212,36 @@ test('retention.compactJson config + UAO_COMPACT_JSON switch; optimizer runs it 
   assert.ok(seen.length < body.length && !seen.includes('"done"'), 'compressor receives the slimmed JSON');
   assert.ok(opt.getMetrics().retention.charsSaved > 0);
 });
+test('compact json: maxBatchChars is a total budget; low priority dropped first, >=1 item per array, marker counts add up', () => {
+  const orig = {
+    a: Array.from({ length: 15 }, (_, i) => ({ i, pad: 'a'.repeat(80), ...(i === 3 ? { error: 'boom' } : {}) })),
+    b: Array.from({ length: 15 }, (_, i) => ({ i, pad: 'b'.repeat(80) })),
+    keep: Array.from({ length: 15 }, (_, i) => i),
+  };
+  const opts = { maxArrayItems: 20, stripKeys: [...WL, 'keep'] };
+  const full = compactJsonText(JSON.stringify(orig), { ...opts, maxBatchChars: 0 });
+  assert.ok(!JSON.parse(full.text).a.some((x) => 'truncated' in x), 'budget off: nothing dropped');
+  const budget = 1200;
+  const r = compactJsonText(JSON.stringify(orig), { ...opts, maxBatchChars: budget });
+  assert.ok(r.text.length <= budget, `fits budget (${r.text.length})`);
+  const comp = JSON.parse(r.text);
+  assertLossless(orig, comp, '$', [...WL, 'keep']);
+  assert.ok(comp.a.some((x) => x.error === 'boom'), 'priority item survives');
+  assert.equal(comp.keep.length, 15, 'whitelisted array untouched');
+  assert.ok(comp.a.at(-1).truncated > 0 && comp.b.at(-1).truncated > 0);
+
+  // impossible budget: every array still keeps 1 item + marker, lossless validator still passes
+  const tiny = compactJsonText(JSON.stringify(orig), { ...opts, maxBatchChars: 50 });
+  const t = JSON.parse(tiny.text);
+  assert.equal(t.a.length, 2); assert.equal(t.b.length, 2);
+  assert.ok(t.a.some((x) => x.error === 'boom'));
+  assertLossless(orig, t, '$', [...WL, 'keep']);
+});
+
+test('compact json: first-pass cap marker and budget drops merge into one truthful marker', () => {
+  const orig = { rows: Array.from({ length: 60 }, (_, i) => ({ i, pad: 'p'.repeat(60) })) };
+  const r = compactJsonText(JSON.stringify(orig), { maxArrayItems: 30, maxBatchChars: 800 });
+  const comp = JSON.parse(r.text);
+  assert.equal(comp.rows.filter((x) => 'truncated' in x).length, 1);
+  assertLossless(orig, comp, '$', WL);
+});

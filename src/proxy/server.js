@@ -13,6 +13,7 @@ import { UniversalAgentOptimizer } from '../core/optimizer.js';
 import { OpenAICompatibleAdapter } from '../adapters/openai-compatible.js';
 import { AnthropicAdapter } from '../adapters/anthropic.js';
 import { ratesAt } from '../core/model-prices.js';
+import { extractCacheUsage } from '../core/cache-guard.js';
 import { downgradeReasoning } from '../core/model-profile.js';
 
 function readJsonBody(req) {
@@ -84,12 +85,13 @@ export function createProxyServer({
   // Accumulate the upstream's own usage (ground truth), independent of UAO's estimates.
   function recordBilling(usage, model) {
     if (!usage || typeof usage !== 'object') return;
-    const cacheRead = num(usage.prompt_tokens_details?.cached_tokens ?? usage.cache_read_input_tokens);
-    const cacheWrite = num(usage.cache_creation_input_tokens);
+    // single source of truth for provider cache fields (deepseek / openai / anthropic / responses)
+    const cu = extractCacheUsage(usage);
+    const cacheRead = cu ? cu.cached : 0;
     billing.requests += 1;
-    billing.promptTokens += usage.prompt_tokens !== undefined
+    billing.promptTokens += cu ? cu.input : (usage.prompt_tokens !== undefined
       ? num(usage.prompt_tokens)
-      : num(usage.input_tokens) + cacheRead + cacheWrite;
+      : num(usage.input_tokens) + num(usage.cache_creation_input_tokens));
     billing.completionTokens += num(usage.completion_tokens ?? usage.output_tokens);
     billing.cachedTokens += cacheRead;
     billing.cost += num(usage.cost);
