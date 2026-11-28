@@ -19,6 +19,8 @@
 
 import { DEFAULT_PRICE_TABLE, ratesAt, loadEnvPriceModels } from './model-prices.js';
 
+function envInt(name, d) { const n = Number(process.env[name]); return process.env[name] && Number.isFinite(n) && n > 0 ? n : d; }
+
 export const PROFILE_THRESHOLDS = Object.freeze({
   cacheDiscountProtect: 3,
   outputRatioFirst: 10,
@@ -26,7 +28,7 @@ export const PROFILE_THRESHOLDS = Object.freeze({
   outputRatioAggressiveBelow: 10,
 });
 
-export const OUTPUT_CONCISE_HINT = 'Be concise: answer directly, skip preambles and restating the question, and keep the output as short as the task allows.';
+export const OUTPUT_CONCISE_HINT = 'Answer concisely: no preamble, no restating the question, shortest complete answer.';
 
 export const PROFILES = Object.freeze({
   'cache-protect': Object.freeze({
@@ -39,7 +41,7 @@ export const PROFILES = Object.freeze({
     name: 'output-first',
     toolOutput: 'none', // input side untouched
     rewriteHistory: false,
-    outputControl: Object.freeze({ conciseHint: OUTPUT_CONCISE_HINT, maxTokens: 2048, reasoningEffort: 'low' }),
+    outputControl: Object.freeze({ conciseHint: OUTPUT_CONCISE_HINT, maxTokens: 2048, reasoningEffort: 'low', reasoningMaxTokens: envInt('UAO_REASONING_MAX_TOKENS', 512) }),
   }),
   aggressive: Object.freeze({
     name: 'aggressive',
@@ -194,7 +196,15 @@ export function resolveModelProfile(model, { table = DEFAULT_PRICE_TABLE, overri
   return make('aggressive', 'default');
 }
 
-/** Apply a profile's output control to an OpenAI-style payload. Pure; returns a new payload. */
+/**
+ * Apply a profile's output control to an OpenAI-style payload. Pure; returns a new payload.
+ *  - max tokens: capped, a smaller client cap is kept.
+ *  - reasoning: OpenRouter `reasoning:{max_tokens:N}` budget (N = reasoningMaxTokens, UAO_REASONING_MAX_TOKENS, default 512).
+ *    Absent or effort-only client settings are replaced by the budget (effort cannot be combined with max_tokens);
+ *    an explicit client `reasoning.max_tokens/enabled/exclude` or top-level `reasoning_effort` is never overridden.
+ *    Providers that reject that shape are retried with `reasoning:{effort}` by the proxy (see downgradeReasoning).
+ *  - concise hint: appended to the tail of EVERY user message (deterministic + idempotent, so the history prefix stays stable).
+ */
 export function applyOutputControl(payload, outputControl) {
   if (!outputControl || !payload || typeof payload !== 'object') return payload;
   const out = { ...payload };
@@ -204,22 +214,35 @@ export function applyOutputControl(payload, outputControl) {
     const cur = Number(out[field]);
     out[field] = Number.isFinite(cur) && cur > 0 ? Math.min(cur, cap) : cap;
   }
-  // limit reasoning: OpenRouter-style `reasoning.effort`; never override a client-chosen setting
-  if (outputControl.reasoningEffort && out.reasoning === undefined && out.reasoning_effort === undefined) {
-    out.reasoning = { effort: outputControl.reasoningEffort };
+  const budget = Number(outputControl.reasoningMaxTokens);
+  const r = out.reasoning;
+  const effortOnly = r && typeof r === 'object' && Object.keys(r).every((k) => k === 'effort');
+  if (out.reasoning_effort === undefined && (r === undefined || effortOnly)) {
+    if (Number.isFinite(budget) && budget > 0) out.reasoning = { max_tokens: Math.floor(budget) };
+    else if (outputControl.reasoningEffort && r === undefined) out.reasoning = { effort: outputControl.reasoningEffort };
   }
   const hint = outputControl.conciseHint;
   if (hint && Array.isArray(out.messages)) {
-    const msgs = out.messages.slice();
-    const i = msgs.findIndex((m) => m?.role === 'system');
-    if (i === -1) {
-      msgs.unshift({ role: 'system', content: hint });
-    } else if (typeof msgs[i].content === 'string' && !msgs[i].content.includes(hint)) {
-      msgs[i] = { ...msgs[i], content: `${msgs[i].content}\n\n${hint}` };
-    }
-    out.messages = msgs;
+    out.messages = out.messages.map((m) => {
+      if (m?.role !== 'user') return m;
+      if (typeof m.content === 'string') return m.content.endsWith(hint) ? m : { ...m, content: `${m.content}\n\n${hint}` };
+      if (Array.isArray(m.content)) {
+        const last = m.content[m.content.length - 1];
+        if (last?.type === 'text' && typeof last.text === 'string' && last.text.endsWith(hint)) return m;
+        return { ...m, content: [...m.content, { type: 'text', text: hint }] };
+      }
+      return m;
+    });
   }
   return out;
+}
+
+/** Fallback for providers rejecting `reasoning.max_tokens`: swap to `reasoning:{effort}`. Returns null if not applicable. */
+export function downgradeReasoning(payload, effort = 'low') {
+  if (payload?.reasoning && typeof payload.reasoning === 'object' && payload.reasoning.max_tokens !== undefined) {
+    return { ...payload, reasoning: { effort } };
+  }
+  return null;
 }
 
 const DEFAULT_PROTECTED_PATTERNS = Object.freeze([

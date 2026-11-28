@@ -1,4 +1,4 @@
-﻿import test from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import { UniversalAgentOptimizer } from '../../src/core/optimizer.js';
 import { OpenAICompatibleAdapter } from '../../src/adapters/openai-compatible.js';
@@ -6,7 +6,7 @@ import { SingleCompressorCoordinator } from '../../src/plugins/compression.js';
 import { ToolResultRetentionStore } from '../../src/core/tool-output-retention.js';
 import { createPriceTable } from '../../src/core/model-prices.js';
 import {
-  resolveModelProfile, classifyProfile, ratiosFromRates, applyOutputControl, parseProfileOverrides, missingProtectedLines,
+  resolveModelProfile, classifyProfile, ratiosFromRates, applyOutputControl, parseProfileOverrides, missingProtectedLines, OUTPUT_CONCISE_HINT, downgradeReasoning,
 } from '../../src/core/model-profile.js';
 
 const noEnv = {}; // isolate from the real process env
@@ -75,7 +75,7 @@ test('aggressive: tool output is re-compressed on every request (legacy behaviou
 
 test('cache-protect: compressed once, then frozen byte-for-byte on later requests', async () => {
   const compressor = countingCompressor();
-  const opt = new UniversalAgentOptimizer({ compressor });
+  const opt = new UniversalAgentOptimizer({ compressor, minCompressedTokens: 0 });
   const msgs = [{ role: 'user', content: 'hi' }, { role: 'tool', tool_call_id: 't1', content: BIG('out') }];
   const r1 = await opt.prepareRequest({ conversationKey: 'a', model: 'gemini-hydrogen', messages: msgs });
   const r2 = await opt.prepareRequest({ conversationKey: 'a', model: 'gemini-hydrogen', messages: msgs });
@@ -112,14 +112,16 @@ test('output-first: input untouched, max_tokens capped, concise hint injected on
   assert.equal(compressor.calls, 0);
   assert.equal(out.messages[2].content, payload.messages[2].content);
   assert.equal(out.max_tokens, 2048);
-  assert.match(out.messages[0].content, /^You are helpful\.\n\nBe concise/);
+  // concise hint goes to the tail of the user message, system message untouched
+  assert.equal(out.messages[0].content, 'You are helpful.');
+  assert.equal(out.messages[1].content, `hi\n\n${OUTPUT_CONCISE_HINT}`);
+  assert.deepEqual(out.reasoning, { max_tokens: 512 });
   // idempotent and never raises a smaller client limit
   const again = applyOutputControl({ ...out, max_tokens: 500 }, prepared.outputControl);
   assert.equal(again.max_tokens, 500);
-  assert.equal(again.messages[0].content, out.messages[0].content);
-  // no system message -> one is added; max_completion_tokens is respected
+  assert.equal(again.messages[1].content, out.messages[1].content);
+  // max_completion_tokens is respected
   const bare = applyOutputControl({ messages: [{ role: 'user', content: 'x' }], max_completion_tokens: 9000 }, prepared.outputControl);
-  assert.equal(bare.messages[0].role, 'system');
   assert.equal(bare.max_completion_tokens, 2048);
   assert.equal(bare.max_tokens, undefined);
 });
@@ -167,10 +169,42 @@ test('deepseek-flash (discount 5x, output ratio 11.1x): output-first beats cache
   assert.equal(resolveModelProfile('deepseek-v4.1-flash', { table, env: { UAO_MODEL_PROFILE: 'deepseek-v4.1-flash=cache-protect' } }).name, 'cache-protect');
 
   const out = applyOutputControl({ messages: [{ role: 'user', content: 'x' }] }, p.outputControl);
-  assert.deepEqual(out.reasoning, { effort: 'low' });
-  // client-chosen reasoning settings are never overridden
-  assert.deepEqual(applyOutputControl({ reasoning: { effort: 'high' }, messages: [] }, p.outputControl).reasoning, { effort: 'high' });
+  assert.deepEqual(out.reasoning, { max_tokens: 512 });
+  // effort-only client settings are swapped for the budget; explicit budgets / reasoning_effort are never overridden
+  assert.deepEqual(applyOutputControl({ reasoning: { effort: 'low' }, messages: [] }, p.outputControl).reasoning, { max_tokens: 512 });
+  assert.deepEqual(applyOutputControl({ reasoning: { max_tokens: 100 }, messages: [] }, p.outputControl).reasoning, { max_tokens: 100 });
   assert.equal(applyOutputControl({ reasoning_effort: 'minimal', messages: [] }, p.outputControl).reasoning, undefined);
+  // fallback shape for providers that reject reasoning.max_tokens
+  assert.deepEqual(downgradeReasoning(out, 'low').reasoning, { effort: 'low' });
+  assert.equal(downgradeReasoning({ reasoning: { effort: 'low' } }), null);
+});
+
+test('min-prefix guard: cache-protect skips compression below threshold, aggressive is never blocked', async () => {
+  const mk = (extra = {}) => {
+    const compressor = { calls: 0, async compressOnce(content) { this.calls += 1; return { content: content.slice(0, 200), compressedBy: 'stub', applied: true }; } };
+    return { compressor, opt: new UniversalAgentOptimizer({ compressor, ...extra }) };
+  };
+  const msgs = [{ role: 'user', content: 'hi' }, { role: 'tool', tool_call_id: 't1', content: BIG('out') }];
+  const warn = console.warn; const logs = []; console.warn = (m) => logs.push(m);
+  try {
+    // gemini = cache-protect, compressed prompt is tiny (<2500) -> original kept, frozen, one log line
+    const g = mk();
+    const a = await g.opt.prepareRequest({ model: 'gemini-4-hydrogen', conversationKey: 'k', messages: msgs });
+    assert.equal(a.messages[1].content, msgs[1].content);
+    const b = await g.opt.prepareRequest({ model: 'gemini-4-hydrogen', conversationKey: 'k', messages: msgs });
+    assert.equal(b.messages[1].content, a.messages[1].content);
+    assert.equal(g.opt.getMetrics().guards.skipCompressBelowCacheThreshold >= 1, true);
+    assert.equal(logs.filter((l) => /skip compress: below cache threshold/.test(l)).length, 1);
+    // threshold 0 (UAO_MIN_COMPRESSED_TOKENS equivalent) -> compression happens
+    const g0 = mk({ minCompressedTokens: 0 });
+    const c = await g0.opt.prepareRequest({ model: 'gemini-4-hydrogen', conversationKey: 'k', messages: msgs });
+    assert.equal(c.messages[1].content.length, 200);
+    // aggressive (claude) is not intercepted by the guard
+    const cl = mk();
+    const d = await cl.opt.prepareRequest({ model: 'claude-sonnet-4', conversationKey: 'k', messages: msgs });
+    assert.equal(d.profile.name, 'aggressive');
+    assert.equal(d.messages[1].content.length, 200);
+  } finally { console.warn = warn; }
 });
 
 test('vendor-prefix hints: xiaomi/meta/tencent/mistralai/x-ai -> cache-protect, minimax/bytedance-seed/unknown -> aggressive', () => {

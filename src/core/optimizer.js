@@ -61,6 +61,13 @@ export class UniversalAgentOptimizer {
     this.costTracker = config.costTracker || new CostTracker({ priceTable: this.priceTable });
     this.cacheTracker = config.cacheTracker || new CacheTracker();
     this.profileCounts = {};
+    this.guardCounts = { skipCompressBelowCacheThreshold: 0 };
+    // cache-protect min-prefix guard (UAO_MIN_COMPRESSED_TOKENS, default 2500; chars/4 estimate)
+    const envMin = Number(process.env.UAO_MIN_COMPRESSED_TOKENS);
+    this.minCompressedTokens = Number.isFinite(Number(config.minCompressedTokens)) && config.minCompressedTokens !== undefined
+      ? Number(config.minCompressedTokens)
+      : (Number.isFinite(envMin) && process.env.UAO_MIN_COMPRESSED_TOKENS ? envMin : 2500);
+    this.minCompressedRequireObserved = config.minCompressedRequireObserved ?? process.env.UAO_MIN_COMPRESSED_REQUIRE_OBSERVED === '1';
 
     // Runtime per-conversation state
     this.globalState = { sessions: {}, sessionHistory: {} };
@@ -78,6 +85,8 @@ export class UniversalAgentOptimizer {
         recentMessages: [],
         lastInputTokens: 0,
         frozenToolOutputs: new Map(),
+        observedCacheHitTokens: 0,
+        skipLogged: false,
       };
       this.conversationStates.set(key, st);
     }
@@ -146,27 +155,58 @@ export class UniversalAgentOptimizer {
     });
     this.profileCounts[profile.name] = (this.profileCounts[profile.name] || 0) + 1;
     const messages = [];
+    const frozenKeyOf = (msg) => `${msg.tool_call_id || ''}:${crypto.createHash('sha256').update(msg.content, 'utf8').digest('hex').slice(0, 24)}`;
+    const isEligible = (msg) => msg.role === 'tool' && typeof msg.content === 'string'
+      && msg.content.length > this.retentionStore.maxInlineChars;
+    const compressMsg = (msg) => this.compressor.compressOnce(msg.content, {
+      contentType: 'tool_output',
+      model: ctx.model || 'deepseek-chat',
+      alreadyCompressedBy: msg._compressedBy || null,
+    });
+
+    // cache-protect min-prefix guard: decide ONCE per not-yet-frozen tool output. If compressing would push the
+    // whole prompt under the provider's implicit-cache threshold (and cache evidence exists), freeze the ORIGINAL.
+    if (profile.toolOutput === 'freeze') {
+      const fresh = (ctx.messages || []).filter((m) => isEligible(m) && !st.frozenToolOutputs.has(frozenKeyOf(m)));
+      if (fresh.length) {
+        const comps = new Map();
+        for (const m of fresh) comps.set(frozenKeyOf(m), await compressMsg(m));
+        const projected = (ctx.messages || []).map((m) => {
+          if (!isEligible(m)) return m;
+          const k = frozenKeyOf(m);
+          const f = st.frozenToolOutputs.get(k) || (comps.get(k) && { content: comps.get(k).content });
+          return f ? { ...m, content: f.content } : m;
+        });
+        const projectedTokens = estimateTokens(projected) + Math.ceil(String(ctx.staticText || '').length / 4);
+        const cacheEvidence = !this.minCompressedRequireObserved || st.observedCacheHitTokens > 0;
+        const skip = cacheEvidence && projectedTokens < this.minCompressedTokens;
+        if (skip && !st.skipLogged) {
+          st.skipLogged = true;
+          this.guardCounts.skipCompressBelowCacheThreshold += 1;
+          console.warn(`[uao] skip compress: below cache threshold (projected ~${projectedTokens} < ${this.minCompressedTokens} tokens, model=${ctx.model})`);
+        } else if (skip) {
+          this.guardCounts.skipCompressBelowCacheThreshold += 1;
+        }
+        for (const m of fresh) {
+          const k = frozenKeyOf(m);
+          const comp = comps.get(k);
+          if (st.frozenToolOutputs.size >= 2000) st.frozenToolOutputs.delete(st.frozenToolOutputs.keys().next().value);
+          st.frozenToolOutputs.set(k, skip
+            ? { content: m.content, compressedBy: null }
+            : { content: comp.content, compressedBy: comp.compressedBy || null });
+        }
+      }
+    }
+
     for (const msg of (ctx.messages || [])) {
-      const eligible = msg.role === 'tool' && typeof msg.content === 'string'
-        && msg.content.length > this.retentionStore.maxInlineChars;
+      const eligible = isEligible(msg);
       if (!eligible || profile.toolOutput === 'none') {
         messages.push(msg);
         continue;
       }
-      const compressOne = () => this.compressor.compressOnce(msg.content, {
-        contentType: 'tool_output',
-        model: ctx.model || 'deepseek-chat',
-        alreadyCompressedBy: msg._compressedBy || null,
-      });
+      const compressOne = () => compressMsg(msg);
       if (profile.toolOutput === 'freeze') {
-        const frozenKey = `${msg.tool_call_id || ''}:${crypto.createHash('sha256').update(msg.content, 'utf8').digest('hex').slice(0, 24)}`;
-        let frozen = st.frozenToolOutputs.get(frozenKey);
-        if (!frozen) {
-          const comp = await compressOne();
-          frozen = { content: comp.content, compressedBy: comp.compressedBy || null };
-          if (st.frozenToolOutputs.size >= 2000) st.frozenToolOutputs.delete(st.frozenToolOutputs.keys().next().value);
-          st.frozenToolOutputs.set(frozenKey, frozen);
-        }
+        const frozen = st.frozenToolOutputs.get(frozenKeyOf(msg));
         messages.push({ ...msg, content: frozen.content, _compressedBy: frozen.compressedBy });
       } else {
         const comp = await compressOne();
@@ -249,6 +289,7 @@ export class UniversalAgentOptimizer {
     });
 
     st.lastInputTokens = entry.buckets.cacheMiss + entry.buckets.cacheHit + entry.buckets.cacheWrite;
+    st.observedCacheHitTokens += entry.buckets.cacheHit || 0;
 
     if (response.baselineUsage) {
       this.costTracker.trackStep({
@@ -304,6 +345,7 @@ export class UniversalAgentOptimizer {
       costComparison: this.costTracker.report(),
       cache: this.cacheTracker.stats(),
       profiles: { ...this.profileCounts },
+      guards: { ...this.guardCounts },
       auditCount: this.auditLog.entries.length,
     };
   }

@@ -13,6 +13,7 @@ import { UniversalAgentOptimizer } from '../core/optimizer.js';
 import { OpenAICompatibleAdapter } from '../adapters/openai-compatible.js';
 import { AnthropicAdapter } from '../adapters/anthropic.js';
 import { ratesAt } from '../core/model-prices.js';
+import { downgradeReasoning } from '../core/model-profile.js';
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
@@ -147,12 +148,24 @@ export function createProxyServer({
           ? AbortSignal.timeout(timeoutMs)
           : undefined;
 
-        const upstreamRes = await fetchImpl(`${upstream}${urlPath}`, {
+        const send = () => fetchImpl(`${upstream}${urlPath}`, {
           method: 'POST',
           headers: forwardHeaders,
           body: JSON.stringify(payload),
           ...(signal ? { signal } : {}),
         });
+        let upstreamRes = await send();
+        // output-first: provider rejected our reasoning.max_tokens -> retry once with reasoning.effort
+        if (upstreamRes.status === 400 && prepared?.outputControl && payload?.reasoning?.max_tokens !== undefined
+          && body?.reasoning?.max_tokens === undefined) {
+          const errText = await upstreamRes.clone().text().catch(() => '');
+          const fallback = /reasoning/i.test(errText)
+            ? downgradeReasoning(payload, prepared.outputControl.reasoningEffort || 'low') : null;
+          if (fallback) {
+            payload = fallback;
+            upstreamRes = await send();
+          }
+        }
 
         const contentType = upstreamRes.headers?.get?.('content-type') || 'application/json; charset=utf-8';
         const isSse = contentType.includes('text/event-stream');
