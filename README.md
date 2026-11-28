@@ -11,8 +11,77 @@ Universal Agent Optimizer lowers real API spend, invalid model wakeups, tool blo
 
 ---
 
-## Why Universal Agent Optimizer?
+## TL;DR — will this save *your* money?
 
+**Plain language:** UAO sits between your agent and the model API. It stops three kinds of waste: re-sending the same text, waking the model when nothing happened, and arguing with itself in tool-call loops. It does **not** make the model smarter, and it cannot save money on a workload that is already cheap or already fully cached.
+
+**Every number below is bill (what you pay), measured from the provider's own `usage.cost` — not token reduction.** The two differ a lot, and token reduction is the misleading one.
+
+| Model | Bill ↓ | Tokens ↓ | Notes |
+|---|---|---|---|
+| `deepseek-v4-pro` | **50.2 %** | 46 % | n=3, stable |
+| `glm-5.3` | **39.7 %** | 41 % | n=3, stable |
+| `claude-sonnet-5.5` | **29.3 %** | 42 % | n=3, stable |
+| `gpt-6-luna` | **27.6 %** | 48 % | n=3, stable |
+| `gemini-4-hydrogen` | ≈0 % | 46 % | cache-protect guard keeps the cache, compression becomes a no-op |
+| `gemini-4-neon` | ≈0 % | 44 % | same |
+| `kimi-k3` | pending | −47 % output | n=2, variance too large |
+| `deepseek-v4.1-flash` | pending | — | n=3, variance too large |
+
+## Install in three commands
+
+```bash
+git clone https://github.com/chthollynotaserious-afk/Universal-Agent-Optimizer.git
+cd Universal-Agent-Optimizer
+node bin/uao.js setup --mode proxy --upstream https://api.openai.com --yes
+```
+
+Then point your client at the proxy and check your environment:
+
+```bash
+node bin/uao.js proxy --port 8787
+export OPENAI_BASE_URL=http://127.0.0.1:8787/v1     # Claude Code: ANTHROPIC_BASE_URL=http://127.0.0.1:8787
+node bin/uao.js print-config --client cursor         # prints a ready-to-paste snippet
+node bin/uao.js doctor                                # what is wired, what is not
+```
+
+> Do **not** run `npx uao` — that npm name belongs to an unrelated package. See [docs/INSTALL.md](./docs/INSTALL.md) for the DSH bundle, library mode and the full diagnostics list.
+
+## When it does *not* help (read before installing)
+
+- **High prefix-cache hit rate.** If the provider serves ~99 % of the prompt from cache, editing earlier messages turns 50× cheaper cache reads into expensive misses. UAO now *freezes* such sessions (`cacheGuards`) instead of compressing them: the honest outcome is "no loss, no gain".
+- **Small prompts near the cache threshold.** Below the vendor's minimum cacheable prefix, compression and caching are mutually exclusive. UAO chooses the cache.
+- **One huge JSON dump that contains facts.** Blind head/tail slicing loses information. Measured: bill −32.9 % while the buried `TRACE_ID` probe went from **1/1 (baseline) to 0/1 (optimized)**. Fixed in `f429f48` — structured payloads are never sliced, IDs are preserved verbatim, and any truncation is labelled `MIDDLE OMITTED: N chars (this is NOT the full output)`. Re-measurement pending; until then treat this row as `pending`.
+- **Reducing tokens is not the goal.** A 40 % token cut can produce a 5 % bill cut, or a bill *increase*, when it damages the prefix cache.
+
+## The same model can have two price sheets
+
+Fatal trap when choosing a strategy: on OpenRouter one model id can expose several third-party routes with **opposite cache economics**, and the top-level `pricing` is simply whichever route is listed first.
+
+| Route for `deepseek/deepseek-v4.1-flash` | miss : hit : out (per 1M) | cache discount | output ratio | strategy UAO picks |
+|---|---|---|---|---|
+| top-level (Wafer) | $0.051 : $0.018 : $0.567 | 2.83× | 11.1× | output-first |
+| Baidu / official route | $0.150 : $0.003 : $0.600 | **50×** | **4×** | **cache-protect** |
+| DeepSeek official (CNY) | ¥1.00 : ¥0.02 : ¥4.00 | **50×** | **4×** | **cache-protect** |
+
+UAO therefore resolves prices per `(model, provider)` and, when the provider is unknown, assumes the **most cache-friendly** sheet. Guessing wrong towards "compress" costs an order of magnitude more than guessing wrong towards "keep the cache".
+
+## Limitations (honest boundaries)
+
+- Works **only on `role:"tool"` outputs.** `role:"user"` messages are never touched.
+- One process, one middleware: no routing, no key pooling, no multi-tenant quota.
+- Unknown models fall back to a conservative price sheet; inject `UAO_PRICE_TABLE` for accuracy.
+- Provider-based pricing needs the upstream to report `provider`; streaming paths only see it when the upstream includes it in the usage chunk.
+- The compaction ledger is in-memory and bounded: after a restart or eviction a session may pay one prefix rebuild.
+- Multimodal content is not verified.
+- Measurement basis is n=1–3 directional runs. Not statistical significance.
+
+## License (MIT) — what you may and may not do
+
+**You may:** use it commercially, modify it, deploy it privately, redistribute it, embed it in a closed-source product. Keep the copyright notice and `LICENSE`.
+**You may not:** claim the author endorses your product; advertise "−50 %" as a guarantee for any model or workload; remove `LICENSE` and claim authorship; present our measurements as results for *your* workload without re-measuring.
+
+## Why Universal Agent Optimizer?
 Most existing tools focus on **stateless, per-turn prompt compression** or **LLM routing**. Long-running agents fail economically and reliably for different reasons:
 
 | Layer | Existing Ecosystem | Universal Agent Optimizer Differentiator |
@@ -37,7 +106,7 @@ For detailed design rationale and competitive analysis, see [`docs/`](./docs/):
 
 ---
 
-## Feature Maturity & Honest Boundaries
+## Feature maturity, in detail
 
 > [!IMPORTANT]
 > **Verified vs. Mocked vs. Future:** We explicitly distinguish what has been executed locally from mocked integrations and planned empirical work.
@@ -247,7 +316,7 @@ docs/                                # Research, audit, architecture, benchmark,
 
 ---
 
-## Real-Billing Results (2026-11-28, OpenRouter, $1.88 spent)
+## Real-Billing Results (2026-11-28, OpenRouter)
 
 > **How this relates to the table above:** the table above is SIMULATED (proves the accounting math); this section is **real money** (proves the bill). Different accounting basis — do not mix the numbers.
 > Basis: directional smoke test, n=1–2 per arm, no statistical-significance claim. Every number comes from the upstream `usage.cost` plus a self-computed "no-cache hypothetical cost"; **UAO's own metrics are not used** (`metrics.costComparison.steps` is always 0 on the proxy path).
