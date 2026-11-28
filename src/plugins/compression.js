@@ -10,6 +10,7 @@
 
 import crypto from 'node:crypto';
 import { estimateTokens, shouldRewritePrefix } from '../core/cache-economics.js';
+import { missingProtectedLines, PROTECTED_BLOCK_HEADER } from '../core/model-profile.js';
 
 export class SingleCompressorCoordinator {
   constructor({
@@ -17,11 +18,27 @@ export class SingleCompressorCoordinator {
     minQualityScore = 72,
     retentionStore = null,
     auditLog = null,
+    protectedContent = true, // false to disable, or { patterns, maxLines, maxLineChars }
   } = {}) {
+    this.protectedContent = protectedContent;
     this.plugins = plugins;
     this.minQualityScore = minQualityScore;
     this.retentionStore = retentionStore;
     this.auditLog = auditLog;
+  }
+
+  /**
+   * Re-append lines carrying IDs / paths / ports / hashes that compression dropped.
+   * Returns the original text untouched when that leaves no net saving.
+   */
+  _withProtected(raw, content) {
+    if (!this.protectedContent) return { content, protectedLines: 0 };
+    const opts = typeof this.protectedContent === 'object' ? this.protectedContent : {};
+    const missing = missingProtectedLines(raw, content, opts);
+    if (missing.length === 0) return { content, protectedLines: 0 };
+    const merged = `${content}\n${PROTECTED_BLOCK_HEADER}\n${missing.join('\n')}`;
+    if (estimateTokens(merged) >= estimateTokens(raw)) return { content: raw, protectedLines: missing.length, noSavings: true };
+    return { content: merged, protectedLines: missing.length };
   }
 
   register(plugin) {
@@ -100,6 +117,11 @@ export class SingleCompressorCoordinator {
           };
         }
 
+        const prot = this._withProtected(raw, res.content);
+        if (prot.noSavings) {
+          return { ok: true, applied: false, content: raw, fallbackReason: 'protected_content_no_savings' };
+        }
+        res.content = prot.content;
         const beforeTokens = estimateTokens(raw);
         const afterTokens = estimateTokens(res.content);
         const tokensSaved = Math.max(0, beforeTokens - afterTokens);
@@ -154,13 +176,18 @@ export class SingleCompressorCoordinator {
     if (this.retentionStore && contentType === 'tool_output') {
       const retained = this.retentionStore.retain({ toolName: contentType, rawOutput: raw });
       if (retained.retained) {
+        const prot = this._withProtected(raw, retained.inlineText);
+        if (prot.noSavings) {
+          return { ok: true, applied: false, content: raw, fallbackReason: 'protected_content_no_savings' };
+        }
         return {
           ok: true,
           applied: true,
-          content: retained.inlineText,
+          content: prot.content,
           compressedBy: 'builtin-retention',
           originalRefId: retained.refId,
-          tokensSaved: Math.max(0, estimateTokens(raw) - estimateTokens(retained.inlineText)),
+          protectedLines: prot.protectedLines,
+          tokensSaved: Math.max(0, estimateTokens(raw) - estimateTokens(prot.content)),
         };
       }
     }
