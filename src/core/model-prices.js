@@ -450,7 +450,13 @@ function resolveModelEntry(model, table = DEFAULT_PRICE_TABLE, provider = null) 
   const r = resolveBase(model, table);
   if (r.unknownModel) return r;
   const a = applyProvider(r.entry, model, provider);
-  return a.providerResolved ? { ...r, entry: a.entry, estimated: false, provider: a.provider } : r;
+  // Billing must agree with judging. When the provider is unknown, applyProvider already handed back
+  // the most cache-discounting node (mostConservativeNode) so the profile resolver stays prefix-safe;
+  // dropping that here would price the session at the top-level (often cheapest) sheet instead - we
+  // would then judge conservatively but bill optimistically, which is the worst of both worlds.
+  return a.providerResolved
+    ? { ...r, entry: a.entry, estimated: false, provider: a.provider }
+    : { ...r, entry: a.entry };
 }
 
 function resolveBase(model, table = DEFAULT_PRICE_TABLE) {

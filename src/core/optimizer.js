@@ -158,9 +158,13 @@ export class UniversalAgentOptimizer {
     //      aggressive    -> compress on every request (legacy)
     //      cache-protect -> compress once before first send, then reuse the frozen result byte-for-byte
     //      output-first  -> leave input untouched
+    // Pass the provider through: the same model name can be served at two very different price
+    // sheets (e.g. deepseek-v4.1-flash via Wafer vs the official Baidu route), and without it the
+    // profile resolver always falls back to the top-level node and silently misprices the session.
     const profile = resolveModelProfile(ctx.model || 'deepseek-chat', {
       table: this.priceTable,
       overrides: this.config.modelProfile,
+      provider: ctx.provider || null,
     });
     this.profileCounts[profile.name] = (this.profileCounts[profile.name] || 0) + 1;
     const messages = [];
