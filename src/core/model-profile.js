@@ -19,6 +19,8 @@
 
 import { DEFAULT_PRICE_TABLE, ratesAt, loadEnvPriceModels } from './model-prices.js';
 
+/** UAO_REASONING_MAX_TOKENS=0|off|false|none => never touch the client's reasoning fields. */
+function reasoningOff(v = process.env.UAO_REASONING_MAX_TOKENS) { return v !== undefined && /^(0|off|false|none|disabled?)$/i.test(String(v).trim()); }
 function envInt(name, d) { const n = Number(process.env[name]); return process.env[name] && Number.isFinite(n) && n > 0 ? n : d; }
 
 export const PROFILE_THRESHOLDS = Object.freeze({
@@ -41,7 +43,7 @@ export const PROFILES = Object.freeze({
     name: 'output-first',
     toolOutput: 'none', // input side untouched
     rewriteHistory: false,
-    outputControl: Object.freeze({ conciseHint: OUTPUT_CONCISE_HINT, maxTokens: 2048, reasoningEffort: 'low', reasoningMaxTokens: envInt('UAO_REASONING_MAX_TOKENS', 512) }),
+    outputControl: Object.freeze({ conciseHint: OUTPUT_CONCISE_HINT, maxTokens: 2048, reasoningEffort: 'low', reasoningMaxTokens: reasoningOff() ? 0 : envInt('UAO_REASONING_MAX_TOKENS', 512) }),
   }),
   aggressive: Object.freeze({
     name: 'aggressive',
@@ -203,6 +205,8 @@ export function resolveModelProfile(model, { table = DEFAULT_PRICE_TABLE, overri
  *    Absent or effort-only client settings are replaced by the budget (effort cannot be combined with max_tokens);
  *    an explicit client `reasoning.max_tokens/enabled/exclude` or top-level `reasoning_effort` is never overridden.
  *    Providers that reject that shape are retried with `reasoning:{effort}` by the proxy (see downgradeReasoning).
+ *    Escape hatch: UAO_REASONING_MAX_TOKENS=0 (or off/false/none) => reasoning fields pass through untouched
+ *    (otherwise the default REPLACES a client's effort-only setting).
  *  - concise hint: appended to the tail of EVERY user message (deterministic + idempotent, so the history prefix stays stable).
  */
 export function applyOutputControl(payload, outputControl) {
@@ -216,8 +220,9 @@ export function applyOutputControl(payload, outputControl) {
   }
   const budget = Number(outputControl.reasoningMaxTokens);
   const r = out.reasoning;
+  const passthrough = reasoningOff() || outputControl.reasoningMaxTokens === 0;
   const effortOnly = r && typeof r === 'object' && Object.keys(r).every((k) => k === 'effort');
-  if (out.reasoning_effort === undefined && (r === undefined || effortOnly)) {
+  if (!passthrough && out.reasoning_effort === undefined && (r === undefined || effortOnly)) {
     if (Number.isFinite(budget) && budget > 0) out.reasoning = { max_tokens: Math.floor(budget) };
     else if (outputControl.reasoningEffort && r === undefined) out.reasoning = { effort: outputControl.reasoningEffort };
   }

@@ -246,3 +246,22 @@ test('getMetrics().profiles counts each tier for vendor-hinted models', async ()
   assert.equal(p['cache-protect'], 2);
   assert.equal(p.aggressive, 1);
 });
+test('UAO_REASONING_MAX_TOKENS=0|off => client reasoning fields untouched; default still replaces effort-only', () => {
+  const oc = { conciseHint: null, maxTokens: 2048, reasoningEffort: 'low', reasoningMaxTokens: 512 };
+  const base = { messages: [{ role: 'user', content: 'x' }] };
+  const saved = process.env.UAO_REASONING_MAX_TOKENS;
+  try {
+    delete process.env.UAO_REASONING_MAX_TOKENS;
+    assert.deepEqual(applyOutputControl({ ...base, reasoning: { effort: 'high' } }, oc).reasoning, { max_tokens: 512 });
+    for (const v of ['0', 'off', 'OFF', 'false']) {
+      process.env.UAO_REASONING_MAX_TOKENS = v;
+      assert.deepEqual(applyOutputControl({ ...base, reasoning: { effort: 'high' } }, oc).reasoning, { effort: 'high' }, v);
+      assert.equal('reasoning' in applyOutputControl(base, oc), false, `absent stays absent (${v})`);
+      assert.equal(applyOutputControl({ ...base, reasoning_effort: 'medium' }, oc).reasoning_effort, 'medium');
+    }
+    delete process.env.UAO_REASONING_MAX_TOKENS;
+    assert.deepEqual(applyOutputControl({ ...base, reasoning: { effort: 'high' } }, { ...oc, reasoningMaxTokens: 0 }).reasoning, { effort: 'high' });
+  } finally {
+    if (saved === undefined) delete process.env.UAO_REASONING_MAX_TOKENS; else process.env.UAO_REASONING_MAX_TOKENS = saved;
+  }
+});
