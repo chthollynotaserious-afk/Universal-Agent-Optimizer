@@ -272,7 +272,7 @@ docs/                                # 竞品审计、架构设计、Benchmark �
 - 改写历史会破坏厂商前缀缓存；是否需要，请按上表按模型决策，不要全局开。
 
 复现：`node tests/benchmark/empirical/real-ab.mjs --mock --cycles 1`（零成本验管线），
-详表见 [`tests/benchmark/empirical/REPORT-2026-11-28.md`](./tests/benchmark/empirical/REPORT-2026-11-28.md)。
+详表见 [`tests/benchmark/empirical/REPORT-2026-11-28.zh-CN.md`](./tests/benchmark/empirical/REPORT-2026-11-28.zh-CN.md)。
 
 ---
 
