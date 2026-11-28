@@ -67,6 +67,16 @@ Universal Agent Optimizer 致力于在不牺牲 Agent 任务成功率、不击�
 
 ---
 
+## 生效契约
+
+1. **只有 `role: 'tool'` 的工具输出会被压缩。** 放在 `role: 'user'` 消息里的工具结果不做处理，原样透传。
+2. **未知模型必须注入单价表。** 没有单价条目的模型会静默套用默认（`deepseek-chat`）单价，导致净收益失真。`ratesAt()` 会返回 `unknownModel: true`，代理对每个模型在 stderr 只警告一次。请用 `UAO_PRICE_TABLE` 指向 JSON 文件（`{ "<model-id>": { "cacheMiss", "cacheHit", "cacheWrite", "output" } }`，单位 USD / 1M tokens；也接受 OpenRouter `/models` 的 `pricing` 字段）。设置 `UAO_PRICE_STRICT=1` 后，未命中任何模型时直接抛错而不是估算。
+3. **改写历史会破坏厂商前缀缓存。** 任何对更早消息的改动都会使厂商的前缀缓存失效；在 Gemini 上的实测中缓存命中归零。请权衡压缩收益与损失的缓存折扣（参见跨厂商实测报告；报告在本仓库发布后补链接）。
+
+代理的 `/metrics` 还会返回 `billing`（`requests`、`promptTokens`、`completionTokens`、`cachedTokens`、`cost`），数据来自上游返回的真实 `usage`，可用来核对 UAO 的估算与真实账单。
+
+---
+
 ## 支持的集成方式与兼容性矩阵
 
 完整各路径状态（`Verified`、`Partial`、`Mock-only`、`Unsupported`、`Planned`）请见 [兼容性矩阵](./docs/COMPATIBILITY.zh-CN.md)。
@@ -85,8 +95,8 @@ Universal Agent Optimizer 致力于在不牺牲 Agent 任务成功率、不击�
 ### 1. CLI 命令行模式（`uao setup`、`uao doctor`、`uao proxy`、`uao uninstall`）
 
 ```bash
-git clone https://github.com/chthollynotaserious-afk/Agent-token-optimizer.git
-cd Agent-token-optimizer
+git clone https://github.com/chthollynotaserious-afk/Universal-Agent-Optimizer.git
+cd Universal-Agent-Optimizer
 
 # 交互式/引导安装（安全默认值：仅绑定 127.0.0.1、环境变量读取凭据、写入前自动备份）
 node bin/uao.js setup --mode proxy --upstream https://api.openai.com --yes
