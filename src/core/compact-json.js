@@ -125,7 +125,7 @@ export function compactJsonText(text, options = {}) {
   const st = { strippedEmpty: 0, strippedDuplicate: 0, strippedMediaUrl: 0, truncatedItems: 0, protectedArrays: new WeakSet(), markers: new WeakSet() };
   const tree = walk(parsed, o, st);
   let out = JSON.stringify(tree);
-  if (o.maxBatchChars > 0 && out.length > o.maxBatchChars) out = shrinkToBudget(tree, out, o, st);
+  if (options.truncate !== false && o.maxBatchChars > 0 && out.length > o.maxBatchChars) out = shrinkToBudget(tree, out, o, st);
   const best = { out, st };
   if (best.out.length >= text.length) return unchanged('no_gain');
   return {

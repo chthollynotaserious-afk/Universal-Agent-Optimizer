@@ -168,7 +168,7 @@ export class UniversalAgentOptimizer {
     const isEligible = (msg) => msg.role === 'tool' && typeof msg.content === 'string'
       && msg.content.length > this.retentionStore.maxInlineChars;
     // B: lossless JSON slimming first, then the (lossy) compressor on the slimmed text
-    const compressMsg = (msg) => this.compressor.compressOnce(this.retentionStore.compact(msg.content).text, {
+    const compressMsg = (msg) => this.compressor.compressOnce(this.retentionStore.compact(msg.content, profile.name).text, {
       contentType: 'tool_output',
       model: ctx.model || 'deepseek-chat',
       alreadyCompressedBy: msg._compressedBy || null,
@@ -222,7 +222,7 @@ export class UniversalAgentOptimizer {
         const k = frozenKeyOf(msg);
         let f = st.frozenToolOutputs.get(k);
         if (!f) {
-          f = { content: this.retentionStore.compact(msg.content).text, compressedBy: null };
+          f = { content: this.retentionStore.compact(msg.content, profile.name).text, compressedBy: null };
           if (st.cacheFrozen) this.cacheGuardCounts.frozenSkippedBytes += msg.content.length;
           if (st.frozenToolOutputs.size >= 2000) st.frozenToolOutputs.delete(st.frozenToolOutputs.keys().next().value);
           st.frozenToolOutputs.set(k, f);

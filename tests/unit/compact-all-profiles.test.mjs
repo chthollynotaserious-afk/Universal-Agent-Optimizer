@@ -53,3 +53,24 @@ test('UAO_COMPACT_JSON=0 still disables entry slimming', async () => {
     assert.equal(r.messages[0].content, raw);
   } finally { if (prev === undefined) delete process.env.UAO_COMPACT_JSON; else process.env.UAO_COMPACT_JSON = prev; }
 });
+const rows60 = () => JSON.stringify({ items: Array.from({ length: 60 }, (_, i) => ({ n: `row-${i}-` + 'x'.repeat(120), note: '', v: i })) }, null, 2);
+
+test('output-first never drops array items: 60-item 10KB input keeps 60 items, no marker, only shorter', async () => {
+  const input = rows60();
+  assert.ok(input.length > 10000);
+  const r = await run(mk(), 'of', 'kimi-k3', [{ role: 'tool', tool_call_id: 't1', content: input }]);
+  assert.equal(r.profile.name, 'output-first');
+  const out = r.messages[0].content;
+  assert.equal(JSON.parse(out).items.length, 60);
+  assert.ok(!out.includes('truncated'));
+  assert.ok(out.length < input.length);
+  assert.ok(out.length > 4000); // above maxBatchChars, still untouched
+});
+
+test('cache-protect with a low budget truncates the same input (marker present)', async () => {
+  const opt = new UniversalAgentOptimizer({ compressor: idc, minCompressedTokens: 0, retention: { maxBatchChars: 2000 } });
+  const r = await run(opt, 'cp', 'gemini-hydrogen', [{ role: 'tool', tool_call_id: 't1', content: rows60() }]);
+  assert.equal(r.profile.name, 'cache-protect');
+  const j = JSON.parse(r.messages[0].content);
+  assert.ok(j.items.some((x) => x.truncated > 0) && j.items.length < 60);
+});

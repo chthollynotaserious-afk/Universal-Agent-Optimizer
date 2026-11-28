@@ -24,6 +24,7 @@ export class ToolResultRetentionStore {
     maxBatchChars = 4000,
     stripKeys = DEFAULT_STRIP_KEYS,
     priorityKeys = DEFAULT_PRIORITY_KEYS,
+    truncateByProfile = {},
   } = {}) {
     this.dir = dir;
     this.maxInlineChars = maxInlineChars;
@@ -38,13 +39,15 @@ export class ToolResultRetentionStore {
     this.maxBatchChars = maxBatchChars;
     this.stripKeys = stripKeys;
     this.priorityKeys = priorityKeys;
+    // per-profile switch for budget-driven array dropping; output-first never drops items (input stays semantically lossless)
+    this.truncateByProfile = { 'cache-protect': true, aggressive: true, 'output-first': false, ...truncateByProfile };
     this.compactStats = { applied: 0, charsSaved: 0 };
   }
 
   /** Lossless JSON slimming of one tool output; returns the input untouched when disabled / not JSON / no gain. */
-  compact(text) {
+  compact(text, profileName = null) {
     if (!this.compactJson) return { text, changed: false, stats: { skipped: 'disabled' } };
-    const r = compactJsonText(text, { maxArrayItems: this.maxArrayItems, maxBatchChars: this.maxBatchChars, stripKeys: this.stripKeys, priorityKeys: this.priorityKeys });
+    const r = compactJsonText(text, { maxArrayItems: this.maxArrayItems, maxBatchChars: this.maxBatchChars, stripKeys: this.stripKeys, priorityKeys: this.priorityKeys, truncate: profileName == null ? true : this.truncateByProfile[profileName] !== false });
     if (r.changed) { this.compactStats.applied += 1; this.compactStats.charsSaved += r.stats.charsBefore - r.stats.charsAfter; }
     return r;
   }
