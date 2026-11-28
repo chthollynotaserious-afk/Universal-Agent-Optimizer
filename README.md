@@ -67,6 +67,16 @@ For detailed design rationale and competitive analysis, see [`docs/`](./docs/):
 
 ---
 
+## Effectiveness Contract
+
+1. **Only `role: 'tool'` outputs are compressed.** Tool results carried in `role: 'user'` messages are passed through untouched.
+2. **Unknown models need an injected price table.** A model with no price entry silently falls back to the default (`deepseek-chat`) rates, which distorts net savings. `ratesAt()` flags this with `unknownModel: true`, and the proxy logs a one-time stderr warning per model. Point `UAO_PRICE_TABLE` at a JSON file (`{ "<model-id>": { "cacheMiss", "cacheHit", "cacheWrite", "output" } }`, USD per 1M tokens; OpenRouter `/models` `pricing` fields are also accepted). Set `UAO_PRICE_STRICT=1` to throw on any unmatched model instead of estimating.
+3. **Rewriting history breaks the provider's prefix cache.** Any change to earlier messages invalidates vendor prefix caching; in measurements on Gemini, cache hits dropped to zero. Weigh compression savings against lost cache discounts (see the cross-provider measurement report; link to be added once it is published in this repo).
+
+The proxy `/metrics` endpoint also returns `billing` (`requests`, `promptTokens`, `completionTokens`, `cachedTokens`, `cost`), accumulated from the upstream's real `usage`, so you can check UAO's estimates against actual billing.
+
+---
+
 ## Supported Integrations & Compatibility Matrix
 
 See the full [Compatibility Matrix](./docs/COMPATIBILITY.md) for per-path status (`Verified`, `Partial`, `Mock-only`, `Unsupported`, `Planned`).
@@ -85,8 +95,8 @@ See the full [Compatibility Matrix](./docs/COMPATIBILITY.md) for per-path status
 ### 1. CLI Mode (`uao setup`, `uao doctor`, `uao proxy`, `uao uninstall`)
 
 ```bash
-git clone https://github.com/chthollynotaserious-afk/Agent-token-optimizer.git
-cd Agent-token-optimizer
+git clone https://github.com/chthollynotaserious-afk/Universal-Agent-Optimizer.git
+cd Universal-Agent-Optimizer
 
 # Guided setup (safe defaults: 127.0.0.1 bind, env-var credentials, backup before write)
 node bin/uao.js setup --mode proxy --upstream https://api.openai.com --yes

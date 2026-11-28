@@ -4,6 +4,8 @@
  * while maintaining full compatibility with legacy Denia token-ledger & tool-cost-attribution callers.
  */
 
+import { readFileSync } from 'node:fs';
+
 export const ZERO_BUCKETS = Object.freeze({
   cacheMiss: 0,
   cacheHit: 0,
@@ -272,8 +274,86 @@ function findExactCaseInsensitive(models, target) {
   return null;
 }
 
+function isPriceStrict() {
+  return process.env.UAO_PRICE_STRICT === '1';
+}
+
+function finiteRate(v, label, id) {
+  const n = Number(v);
+  if (v === undefined || v === null || v === '' || !Number.isFinite(n) || n < 0) {
+    throw new Error(`UAO_PRICE_TABLE: invalid ${label} for model "${id}": ${JSON.stringify(v)}`);
+  }
+  return n;
+}
+
+// Accepts { cacheMiss, cacheHit, cacheWrite, output } (USD per 1M tokens) or an
+// OpenRouter-style pricing object { prompt, completion, input_cache_read, input_cache_write }
+// (string/number USD per single token, scaled x1e6 here); the latter may sit under `pricing`.
+function parseExternalEntry(id, raw) {
+  if (!raw || typeof raw !== 'object') throw new Error(`UAO_PRICE_TABLE: entry for "${id}" must be an object`);
+  const p = raw.pricing && typeof raw.pricing === 'object' ? raw.pricing : raw;
+  let miss; let hit; let write; let out;
+  if (Object.hasOwn(p, 'prompt') || Object.hasOwn(p, 'completion')) {
+    const k = 1e6;
+    miss = finiteRate(p.prompt, 'prompt', id) * k;
+    out = finiteRate(p.completion, 'completion', id) * k;
+    hit = p.input_cache_read !== undefined ? finiteRate(p.input_cache_read, 'input_cache_read', id) * k : miss;
+    write = p.input_cache_write !== undefined ? finiteRate(p.input_cache_write, 'input_cache_write', id) * k : miss;
+  } else {
+    miss = finiteRate(p.cacheMiss, 'cacheMiss', id);
+    out = finiteRate(p.output, 'output', id);
+    hit = p.cacheHit !== undefined ? finiteRate(p.cacheHit, 'cacheHit', id) : miss;
+    write = p.cacheWrite !== undefined ? finiteRate(p.cacheWrite, 'cacheWrite', id) : miss;
+  }
+  return {
+    label: `${id} (UAO_PRICE_TABLE)`,
+    provider: 'custom',
+    off: per1M(miss, hit, out, { cacheWrite: write }),
+  };
+}
+
+let envCache = { path: null, models: null };
+
+/** Load models from the file named by UAO_PRICE_TABLE. Throws on any failure; cached per path. */
+export function loadEnvPriceModels() {
+  const path = process.env.UAO_PRICE_TABLE;
+  if (!path) return null;
+  if (envCache.path === path) return envCache.models;
+  let json;
+  try {
+    json = JSON.parse(readFileSync(path, 'utf8').replace(/^﻿/, ''));
+  } catch (err) {
+    throw new Error(`UAO_PRICE_TABLE: cannot load "${path}": ${err.message}`);
+  }
+  const list = Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : null;
+  const models = {};
+  if (list) {
+    for (const item of list) {
+      if (!item || typeof item.id !== 'string') throw new Error('UAO_PRICE_TABLE: array entries need a string "id"');
+      models[item.id] = parseExternalEntry(item.id, item);
+    }
+  } else if (json && typeof json === 'object') {
+    for (const [id, raw] of Object.entries(json)) models[id] = parseExternalEntry(id, raw);
+  } else {
+    throw new Error(`UAO_PRICE_TABLE: "${path}" must contain a JSON object`);
+  }
+  envCache = { path, models };
+  return models;
+}
+
+const mergedCache = new WeakMap();
+function effectiveModels(base) {
+  const env = loadEnvPriceModels();
+  if (!env) return base;
+  const hit = mergedCache.get(base);
+  if (hit && hit.env === env) return hit.merged;
+  const merged = { ...base, ...env };
+  mergedCache.set(base, { env, merged });
+  return merged;
+}
+
 function resolveModelEntry(model, table = DEFAULT_PRICE_TABLE) {
-  const models = table?.models || DEFAULT_PRICE_TABLE.models;
+  const models = effectiveModels(table?.models || DEFAULT_PRICE_TABLE.models);
   const key = String(model || '').trim();
   if (key && models[key]) return { entry: models[key], estimated: false };
 
@@ -321,15 +401,19 @@ function resolveModelEntry(model, table = DEFAULT_PRICE_TABLE) {
     }
   }
 
+  if (isPriceStrict()) {
+    throw new Error(`UAO_PRICE_STRICT=1: no price entry for model "${key}"; inject one via UAO_PRICE_TABLE or a custom price table`);
+  }
   const fallbackKey = table?.defaultModel || 'deepseek-chat';
   return {
     entry: models[fallbackKey] || Object.values(models)[0],
     estimated: Boolean(key),
+    unknownModel: true,
   };
 }
 
 export function ratesAt(model, at = Date.now(), table = DEFAULT_PRICE_TABLE) {
-  const { entry, estimated } = resolveModelEntry(model, table);
+  const { entry, estimated, unknownModel = false } = resolveModelEntry(model, table);
   const peak = isPeakAt(at, table);
   const base = entry?.off || per1M(0, 0, 0);
   const mult = peak ? (Number(table?.peakMultiplier) || 1) : 1;
@@ -345,6 +429,7 @@ export function ratesAt(model, at = Date.now(), table = DEFAULT_PRICE_TABLE) {
   return {
     tier: peak ? 'peak' : 'off',
     estimated,
+    unknownModel,
     ...selected,
   };
 }

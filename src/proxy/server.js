@@ -12,6 +12,7 @@ import http from 'node:http';
 import { UniversalAgentOptimizer } from '../core/optimizer.js';
 import { OpenAICompatibleAdapter } from '../adapters/openai-compatible.js';
 import { AnthropicAdapter } from '../adapters/anthropic.js';
+import { ratesAt } from '../core/model-prices.js';
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
@@ -75,6 +76,36 @@ export function createProxyServer({
   const openaiAdapter = new OpenAICompatibleAdapter({ optimizer: activeOptimizer, provider });
   const anthropicAdapter = new AnthropicAdapter({ optimizer: activeOptimizer });
 
+  const billing = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0 };
+  const warnedModels = new Set();
+  const num = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0);
+
+  // Accumulate the upstream's own usage (ground truth), independent of UAO's estimates.
+  function recordBilling(usage, model) {
+    if (!usage || typeof usage !== 'object') return;
+    const cacheRead = num(usage.prompt_tokens_details?.cached_tokens ?? usage.cache_read_input_tokens);
+    const cacheWrite = num(usage.cache_creation_input_tokens);
+    billing.requests += 1;
+    billing.promptTokens += usage.prompt_tokens !== undefined
+      ? num(usage.prompt_tokens)
+      : num(usage.input_tokens) + cacheRead + cacheWrite;
+    billing.completionTokens += num(usage.completion_tokens ?? usage.output_tokens);
+    billing.cachedTokens += cacheRead;
+    billing.cost += num(usage.cost);
+
+    const key = String(model || '').trim();
+    if (key && !warnedModels.has(key)) {
+      try {
+        if (ratesAt(key).unknownModel) {
+          warnedModels.add(key);
+          process.stderr.write(`[uao] WARNING: unknown model "${key}" - no price entry, falling back to default rates; net savings may be inaccurate. Set UAO_PRICE_TABLE to inject prices.\n`);
+        }
+      } catch {
+        // strict mode or a bad price table: surfaced by the optimizer path, not here
+      }
+    }
+  }
+
   const server = http.createServer(async (req, res) => {
     const urlPath = (req.url || '/').split('?')[0];
 
@@ -83,7 +114,7 @@ export function createProxyServer({
     }
 
     if (req.method === 'GET' && urlPath === '/metrics') {
-      return sendJson(res, 200, { ok: true, metrics: activeOptimizer.getMetrics() });
+      return sendJson(res, 200, { ok: true, metrics: activeOptimizer.getMetrics(), billing: { ...billing } });
     }
 
     if (req.method === 'POST' && (urlPath === '/v1/chat/completions' || urlPath === '/v1/messages')) {
@@ -148,9 +179,10 @@ export function createProxyServer({
           }
           res.end();
 
-          if (!reqPassthrough && upstreamRes.ok) {
+          if (upstreamRes.ok) {
             const { usage, model } = extractUsageFromSseBuffer(sseText);
-            if (usage) {
+            recordBilling(usage, model || payload.model);
+            if (usage && !reqPassthrough) {
               await adapter.recordResponse(meta, { model: model || payload.model, usage }, prepared);
             }
           }
@@ -165,6 +197,9 @@ export function createProxyServer({
           responseJson = null;
         }
 
+        if (upstreamRes.ok && responseJson) {
+          recordBilling(responseJson.usage ?? responseJson.message?.usage, responseJson.model || payload.model);
+        }
         if (!reqPassthrough && upstreamRes.ok && responseJson) {
           await adapter.recordResponse(meta, responseJson, prepared);
         }
