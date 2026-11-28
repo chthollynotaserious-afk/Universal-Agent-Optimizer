@@ -14,6 +14,8 @@
 // Usage:
 //   node real-ab.mjs --mock --cycles 1
 //   node real-ab.mjs --dialogue qq --models deepseek/deepseek-v4.1-flash --cycles 1 --arm all --turns 12 --cap 0.10
+//   node real-ab.mjs --vendor tokenplan --models glm-5.3 --dialogue qq --turns 2 --arm baseline --dry-run
+//   node real-ab.mjs --vendor moonshot --models kimi-k3 --cycles 1     # CNY via /users/me/balance delta
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -21,7 +23,8 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const UAO_ROOT = path.join(__dirname, '..', 'uao');
+// repo root = tests/benchmark/empirical/../../..  (old '..', 'uao' pointed at tests/benchmark/uao, which never exists — harness could not load src at all)
+const UAO_ROOT = path.resolve(__dirname, '..', '..', '..');
 const UAO = path.join(UAO_ROOT, 'src');
 function gitHead() {
   try { return execFileSync('git', ['-C', UAO_ROOT, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(); }
@@ -31,6 +34,7 @@ const load = (rel) => import(pathToFileURL(path.join(UAO, rel)).href);
 const { createProxyServer } = await load('proxy/server.js');
 const { UniversalAgentOptimizer } = await load('core/optimizer.js');
 const { DEFAULT_PRICE_TABLE } = await load('core/model-prices.js');
+const { resolveModelProfile } = await load('core/model-profile.js');
 
 const argv = process.argv.slice(2);
 const flag = (n, d) => { const i = argv.indexOf('--' + n); return i >= 0 ? argv[i + 1] : d; };
@@ -44,6 +48,50 @@ const MAXTOK = Number(flag('maxtok', 700));
 const EFFORT = flag('effort', 'low'); // '', low, medium, high
 const DIALOGUE = flag('dialogue', 'full');
 const TURNS = Math.max(1, Math.round(Number(flag('turns', 24)) || 24));
+
+// ---- vendor routing: single source of truth, one table (no scattered literals) ----
+// baseURL = 对外文档口径(含 /v1); upstream = 喂给 proxy 的根(proxy 自己拼 /v1/chat/completions)。
+const VENDOR = String(flag('vendor', 'openrouter') || 'openrouter').trim().toLowerCase();
+const VENDORS = {
+  openrouter: {
+    baseURL: 'https://openrouter.ai/api/v1',
+    upstream: 'https://openrouter.ai/api',
+    keyFile: 'E:/Denia/keys/openrouter.key',
+    currency: 'USD',
+    billing: 'token-table',      // usage.cost / token × 价目表估算
+  },
+  tokenplan: {
+    baseURL: 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1',
+    upstream: 'https://token-plan.maas.qianwenaiapi.com/compatible-mode',
+    keyFile: 'E:/AI/quota/.qwen-lite.key',
+    currency: null,
+    billing: 'credits-unknown',  // 订阅 Credits:无 per-token 价、无余额接口 → 账单字段恒为 null,绝不折算美元
+  },
+  moonshot: {
+    baseURL: 'https://api.moonshot.cn/v1',
+    upstream: 'https://api.moonshot.cn',
+    keyFile: 'E:/AI/quota/.kimi.key',
+    currency: 'CNY',
+    billing: 'balance-delta',    // 真钱 = 跑前跑后 GET /v1/users/me/balance(Bearer)差值,不用 token 估算
+  },
+};
+if (!VENDORS[VENDOR]) {
+  console.error(`Unknown --vendor "${VENDOR}" (use: ${Object.keys(VENDORS).join('|')})`);
+  process.exit(2);
+}
+const BILL = VENDORS[VENDOR].billing;
+const DRY = has('dry-run'); // 只解析+打印,零请求
+
+// ---- currency unification: ALL amounts are reported in USD. Single fx source = USD_CNY below.
+// Override: --usd-cny <n> (beats env) or UAO_USD_CNY=<n>; default 7.10. Printed as fx= in every output line.
+const FX_INPUT = String(flag('usd-cny', '') || process.env.UAO_USD_CNY || '7.10').trim();
+const USD_CNY = Number(FX_INPUT);
+if (!Number.isFinite(USD_CNY) || USD_CNY <= 0) {
+  console.error(`Invalid fx "${FX_INPUT}" — need a positive number (--usd-cny 7.10 or UAO_USD_CNY=7.10)`);
+  process.exit(2);
+}
+const cnyToUsd = (v) => (Number.isFinite(v) ? Math.round((v / USD_CNY) * 1e6) / 1e6 : null);
+
 const PROVIDER_OVERRIDE = String(flag('provider', '') || '').trim();
 const MODEL_PROVIDER_LOCK = {
   // No DeepSeek official node on v4.1-flash (20260910); lock Baidu (50.0x cache discount / 4.0x out/miss)
@@ -51,6 +99,7 @@ const MODEL_PROVIDER_LOCK = {
   'deepseek/deepseek-v4.1-flash-1017': 'DeepSeek',
 };
 const lockedProviderFor = (model) => {
+  if (VENDOR !== 'openrouter') return ''; // provider 锁是 OpenRouter 路由概念,别的厂商 API 不认
   if (PROVIDER_OVERRIDE.toLowerCase() === 'none') return '';
   return PROVIDER_OVERRIDE || MODEL_PROVIDER_LOCK[model] || '';
 };
@@ -64,15 +113,20 @@ const SELECTED_ARMS = (() => {
   return list;
 })();
 
-const DEFAULT_MODELS = [
-  'deepseek/deepseek-v4-pro',
-  'openai/gpt-6-luna',
-  'google/gemini-4-hydrogen',
-  'anthropic/claude-sonnet-5.5',
-  'z-ai/glm-5.3',
-  'moonshotai/kimi-k3',
-];
-const MODELS = (flag('models', '') || DEFAULT_MODELS.join(',')).split(',').map(s => s.trim()).filter(Boolean);
+// 模型名按 vendor 原样透传:tokenplan 池是裸名,moonshot 是裸名,不强行套 author/slug 前缀
+const DEFAULT_MODELS_BY_VENDOR = {
+  openrouter: [
+    'deepseek/deepseek-v4-pro',
+    'openai/gpt-6-luna',
+    'google/gemini-4-hydrogen',
+    'anthropic/claude-sonnet-5.5',
+    'z-ai/glm-5.3',
+    'moonshotai/kimi-k3',
+  ],
+  tokenplan: ['qwen4-max', 'glm-5.3', 'qwen3.8-flash', 'deepseek-v4.1-flash'],
+  moonshot: ['kimi-k3'],
+};
+const MODELS = (flag('models', '') || DEFAULT_MODELS_BY_VENDOR[VENDOR].join(',')).split(',').map(s => s.trim()).filter(Boolean);
 
 // per-1M USD, snapshot from OpenRouter /models 2026-11-28
 const P = {
@@ -118,6 +172,46 @@ function buildPriceTable() {
     models[id] = { label: id, provider: p.prov, off: { cacheMiss: p.miss, cacheHit: p.hit, cacheWrite: p.write, output: p.out, reasoning: p.out } };
   }
   return { ...DEFAULT_PRICE_TABLE, models };
+}
+
+// ---- 判决与计费分离(项目核心纪律) ----
+// 判决(cache-protect / output-first 处方)永远查公共美元价目表(P + 内置 DEFAULT),与走哪家网关无关;
+// 裸名按 slug 别名指回同一条目 —— 同一模型经 OpenRouter 走还是经 Token Plan 走,处方必须一致。计费只认网关的计费方式。
+const JUDGE_TABLE = buildPriceTable();
+const JUDGE_ALIAS = new Map(); // 裸名(lower) -> 公共表里的 slug id
+for (const id of Object.keys(JUDGE_TABLE.models)) {
+  const i = id.lastIndexOf('/');
+  if (i < 0) continue;
+  const leaf = id.slice(i + 1).toLowerCase();
+  if (!JUDGE_TABLE.models[leaf]) { JUDGE_TABLE.models[leaf] = JUDGE_TABLE.models[id]; JUDGE_ALIAS.set(leaf, id); }
+}
+const canonicalIdFor = (model) => (JUDGE_TABLE.models[model] ? model : JUDGE_ALIAS.get(model.toLowerCase()) || null);
+// 判决侧价格(公共美元):查不到就 judge=unknown,不编数
+function judgePrice(model) {
+  const id = canonicalIdFor(model);
+  if (!id) return { pr: null, canonicalId: null, judge: 'unknown' };
+  if (P[id]) return { pr: P[id], canonicalId: id, judge: 'known' };
+  const off = JUDGE_TABLE.models[id].off;
+  return { pr: { miss: off.cacheMiss, hit: off.cacheHit, out: off.output }, canonicalId: id, judge: 'known' };
+}
+// 优化器按"实际发出去的模型名"解析出的处方(纯函数,零请求) —— 跨网关应一致
+const judgeProfile = (model) => resolveModelProfile(model, { table: JUDGE_TABLE, env: {} });
+// 计费侧:openrouter=token×价目表;tokenplan/moonshot 不走 token 估算(null / 余额差),判决不受影响
+function priceFor(model) {
+  if (VENDOR !== 'openrouter') return { pr: null, priceSource: BILL };
+  const j = judgePrice(model);
+  if (j.pr) return { pr: j.pr, priceSource: 'table' };
+  return { pr: { miss: 1, hit: 0.1, out: 2 }, priceSource: 'fallback-guess' };
+}
+
+// moonshot 真钱:订阅制之外的余额接口(Bearer)。取不到就 cost=null,不编数。
+async function fetchMoonshotBalance(authorization) {
+  const r = await fetch(`${VENDORS.moonshot.baseURL}/users/me/balance`, { headers: { authorization, accept: 'application/json' } });
+  if (!r.ok) throw new Error(`balance HTTP ${r.status}`);
+  const j = await r.json();
+  const n = Number(j?.data?.available_balance ?? j?.available_balance ?? j?.data?.balance ?? j?.balance);
+  if (!Number.isFinite(n)) throw new Error('no numeric balance field in response');
+  return n;
 }
 
 const MAGIC = 'ZQ-77341';
@@ -368,16 +462,24 @@ function startMockUpstream() {
 
 async function runOne({ model, arm, cycle, upstreamUrl, authHeader, budget }) {
   const gitRevStart = gitHead();
-  const pr = P[model] || { miss: 1, hit: 0.1, out: 2 };
+  const { pr, priceSource } = priceFor(model); // 计费侧:只认网关
+  const judge = judgePrice(model);             // 判决/分析侧:公共美元价目表,与网关无关
+  const profile = judgeProfile(model);         // 优化器按实际发送名解析出的处方
   const isQQ = DIALOGUE === 'qq';
   const lockedProv = lockedProviderFor(model);
   const optimizer = new UniversalAgentOptimizer({
-    priceTable: buildPriceTable(),
+    priceTable: JUDGE_TABLE,
     ...(isQQ ? { lifecycleLimits: { defaultMaxTurns: 1e9, groupMaxTurns: 1e9, maxContextTokens: 1e9, maxIdleMs: 1e12 } } : {}),
   });
   const server = createProxyServer({ optimizer, upstreamBaseUrl: upstreamUrl, provider: 'openai', timeoutMs: 300_000 });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
+
+  // moonshot 真钱:跑前抓余额基线;credits 订阅制无货币账单,直接 null
+  let bal0 = null, bal1 = null, balErr = null;
+  if (BILL === 'balance-delta' && !MOCK) {
+    try { bal0 = await fetchMoonshotBalance(authHeader); } catch (e) { balErr = String(e?.message || e).slice(0, 160); }
+  }
 
   const nonce = `${arm}-c${cycle}-${Date.now().toString(36)}`;
   const msgs = [{ role: 'system', content: isQQ ? qqSystemPrompt(nonce) : systemPrompt(nonce) }];
@@ -408,8 +510,8 @@ async function runOne({ model, arm, cycle, upstreamUrl, authHeader, budget }) {
       msgs.push({ role: 'user', content: e.text });
 
       // pre-request worst-case gate
-      const worst = promptEst * pr.miss / 1e6 + MAXTOK * pr.out / 1e6;
-      if (cost + worst > budget) { log.push({ turn: i, aborted: 'precheck-cap', cost, worst }); truncated = true; break; }
+      const worst = pr ? promptEst * pr.miss / 1e6 + MAXTOK * pr.out / 1e6 : Infinity;
+      if (Number.isFinite(worst) && cost + worst > budget) { log.push({ turn: i, aborted: 'precheck-cap', cost, worst }); truncated = true; break; }
 
       const headers = {
         'content-type': 'application/json',
@@ -448,8 +550,8 @@ async function runOne({ model, arm, cycle, upstreamUrl, authHeader, budget }) {
       const c = Number(u.cost ?? 0);
       const pt = Number(u.prompt_tokens ?? 0);
       const ct = Number(u.completion_tokens ?? 0);
-      cost += c;
-      noCacheCost += pt * pr.miss / 1e6 + ct * pr.out / 1e6;
+      if (BILL === 'token-table') cost += c; // credits-unknown:账单恒 null;balance-delta:末尾用余额差结算
+      if (judge.pr) noCacheCost += pt * judge.pr.miss / 1e6 + ct * judge.pr.out / 1e6; // 反事实分析:公共价目,跨网关可比
       tokensIn += pt; tokensOut += ct;
       cached += Number(u.prompt_tokens_details?.cached_tokens ?? 0);
       promptEst = pt + 500;
@@ -461,17 +563,33 @@ async function runOne({ model, arm, cycle, upstreamUrl, authHeader, budget }) {
                  cached: u.prompt_tokens_details?.cached_tokens ?? 0,
                  cachedWrite: u.prompt_tokens_details?.cache_write_tokens ?? 0, outChars: content.length });
       msgs.push({ role: 'assistant', content });
-      if (cost > budget) { log.push({ aborted: 'model-cap', cost }); truncated = true; break; }
+      if (BILL === 'token-table' && cost > budget) { log.push({ aborted: 'model-cap', cost }); truncated = true; break; }
     }
     const providers = [...providersSeen];
     const providerDrifted = providers.length > 1 || (Boolean(lockedProv) && providers.some(p => p.toLowerCase() !== lockedProv.toLowerCase()));
     const gitRevEnd = gitHead();
     const invalid = gitRevStart !== gitRevEnd;
+    if (BILL === 'balance-delta' && !MOCK && Number.isFinite(bal0)) {
+      try { bal1 = await fetchMoonshotBalance(authHeader); } catch (e) { balErr = (balErr ? balErr + ';' : '') + String(e?.message || e).slice(0, 160); }
+    }
+    // 账单原始值: openrouter=usage.cost(USD); moonshot=跑前跑后余额差(原始 CNY,先算差再÷USD_CNY 折美元); tokenplan=恒 null(credits,绝不瞎折)
+    const billCny = BILL === 'balance-delta'
+      ? (Number.isFinite(bal0) && Number.isFinite(bal1) ? Math.round((bal0 - bal1) * 1e6) / 1e6 : null)
+      : null;
+    const billUsd = BILL === 'token-table' ? Math.round(cost * 1e5) / 1e5
+      : BILL === 'balance-delta' ? cnyToUsd(billCny)
+      : null;
     return {
-      model, arm, cycle, nonce, lockedProvider: lockedProv || null,
+      model, arm, cycle, nonce, vendor: VENDOR, billing: BILL,
+      currency: 'USD', fx: BILL === 'credits-unknown' ? null : USD_CNY, rawBillCurrency: VENDORS[VENDOR].currency, priceSource,
+      judgePrice: judge.judge, judgeCanonical: judge.canonicalId, profile: profile.name, profileSource: profile.source,
+      lockedProvider: lockedProv || null,
       provider: providers.join(',') || 'unknown', providers, providerDrifted,
       gitRevStart, gitRevEnd, invalid,
-      cost, noCacheCost, tokensIn, tokensOut, cached, fail, correctness, quotaCorrectness, traceReply, quotaReply, truncated, turns: log.length, log,
+      cost: billUsd, bill_usd: billUsd, bill_cny: billCny,
+      noCacheCost: judge.pr ? noCacheCost : null,
+      balance: { before: bal0, after: bal1, before_usd: cnyToUsd(bal0), after_usd: cnyToUsd(bal1), error: balErr },
+      tokensIn, tokensOut, cached, fail, correctness, quotaCorrectness, traceReply, quotaReply, truncated, turns: log.length, log,
     };
   } finally {
     await new Promise(r => server.close(r));
@@ -511,46 +629,87 @@ function estimateArmTokens(arm) {
   return { reqs, sumInTok, sumMissEst, sumHitEst };
 }
 
-function preflightCostCheck() {
+// 统一美元口径: 所有金额一律 bill_usd 显示, 不再按 vendor 币种打印 (原始 CNY 只留在 JSON 的 bill_cny/balance.before|after 里)
+const fmtMoney = (v) => (v == null ? 'null' : `$${v.toFixed(5)}`);
+
+function computePreflight() {
   let worstTotal = 0;
   let expectedTotal = 0;
   const rows = [];
+  let judgeUnknown = false;
   for (const model of MODELS) {
-    const pr = P[model] || { miss: 1, hit: 0.1, out: 2 };
+    const { pr, priceSource } = priceFor(model); // 计费估算(美元 cap 只对 openrouter 有意义)
+    const judge = judgePrice(model);             // 判决走公共价目表,与网关无关
+    if (judge.judge === 'unknown') judgeUnknown = true;
     for (const arm of SELECTED_ARMS) {
       const est = estimateArmTokens(arm);
-      const worstOne = (est.sumInTok * pr.miss + est.reqs * MAXTOK * pr.out) / 1e6;
-      const expOne = (est.sumMissEst * pr.miss + est.sumHitEst * pr.hit + est.reqs * Math.min(MAXTOK, 250) * pr.out) / 1e6;
-      worstTotal += worstOne * CYCLES;
-      expectedTotal += expOne * CYCLES;
-      rows.push({ model, arm, lock: lockedProviderFor(model) || 'auto', reqs: est.reqs, inTok: est.sumInTok, worstOne, expOne });
+      const worstOne = pr ? (est.sumInTok * pr.miss + est.reqs * MAXTOK * pr.out) / 1e6 : null;
+      const expOne = pr ? (est.sumMissEst * pr.miss + est.sumHitEst * pr.hit + est.reqs * Math.min(MAXTOK, 250) * pr.out) / 1e6 : null;
+      worstTotal += (worstOne ?? 0) * CYCLES;
+      expectedTotal += (expOne ?? 0) * CYCLES;
+      rows.push({ model, arm, lock: lockedProviderFor(model) || 'auto', reqs: est.reqs, inTok: est.sumInTok, worstOne, expOne, priceSource, judge: judge.judge, canonical: judge.canonicalId });
     }
   }
-  console.log(`=== preflight estimate (dialogue=${DIALOGUE} turns=${DIALOGUE === 'qq' ? TURNS : 'fixed'} cycles=${CYCLES} arms=${SELECTED_ARMS.join(',')} maxtok=${MAXTOK}) ===`);
+  return { rows, worstTotal, expectedTotal, judgeUnknown };
+}
+
+function preflightCostCheck() {
+  const { rows, worstTotal, expectedTotal, judgeUnknown } = computePreflight();
+  console.log(`=== preflight estimate (vendor=${VENDOR} billing=${BILL} dialogue=${DIALOGUE} turns=${DIALOGUE === 'qq' ? TURNS : 'fixed'} cycles=${CYCLES} arms=${SELECTED_ARMS.join(',')} maxtok=${MAXTOK}) ===`);
   for (const r of rows) {
-    console.log(`  ${r.model.padEnd(30)} ${r.arm.padEnd(10)} prov=${r.lock.padEnd(8)} reqs=${String(r.reqs).padEnd(3)} in~${String(r.inTok).padEnd(8)} worst=$${r.worstOne.toFixed(4)}/run  cached_est=$${r.expOne.toFixed(4)}/run`);
+    const billCell = r.worstOne == null ? `${r.priceSource.padEnd(14)}($ cap n/a)` : `worst=$${r.worstOne.toFixed(4)}/run  cached_est=$${r.expOne.toFixed(4)}/run`;
+    console.log(`  ${r.model.padEnd(30)} ${r.arm.padEnd(10)} prov=${r.lock.padEnd(8)} reqs=${String(r.reqs).padEnd(3)} in~${String(r.inTok).padEnd(8)} ${billCell}  judge-price=${r.judge}${r.canonical && r.canonical !== r.model ? `(${r.canonical})` : ''}`);
   }
   console.log(`  TOTAL (${CYCLES} cycle): worst=$${worstTotal.toFixed(4)}  cached_est=$${expectedTotal.toFixed(4)}  cap=$${CAP_TOTAL}`);
+  if (BILL !== 'token-table') console.log(`  cap note: billing=${BILL}${judgeUnknown ? ' + judge-price=unknown models' : ''} — dollar cap cannot gate this vendor; --turns/--cycles are the budget`);
   if (worstTotal > CAP_TOTAL) {
     console.error(`REFUSED: preflight worst-case cost $${worstTotal.toFixed(4)} exceeds --cap $${CAP_TOTAL}. Reduce --turns/--models/--cycles or raise --cap.`);
     process.exit(2);
   }
 }
 
+if (DRY) {
+  const v = VENDORS[VENDOR];
+  let keyInfo;
+  try {
+    const k = fs.readFileSync(v.keyFile, 'utf8').trim();
+    keyInfo = k.length ? `readable[${k.slice(0, 6)}...len=${k.length}]` : 'readable[EMPTY]';
+  } catch (e) { keyInfo = `UNREADABLE(${e.code || e.name})`; }
+  const pf = computePreflight();
+  // judge-price = 判决用价目(公共美元表,跨网关恒等);bill = 计费方式(只看网关)
+  const judgeCols = MODELS.map((m) => {
+    const j = judgePrice(m);
+    const p = judgeProfile(m);
+    return `${m}:${j.judge}${j.canonical && j.canonical !== m ? `(${j.canonical})` : ''}/profile=${p.name}@${p.source}`;
+  }).join(' ');
+  const capEst = BILL === 'token-table'
+    ? `$${pf.worstTotal.toFixed(4)} worst / $${pf.expectedTotal.toFixed(4)} est (cap $${CAP_TOTAL})`
+    : BILL === 'balance-delta' ? `余额差原值CNY÷USD_CNY折美元报告($${USD_CNY}/¥), 预估dollar cap不gate实账(判决仍按公共价目)`
+    : 'credits-unknown,账单恒 null,美元 cap 不适用(判决仍按公共价目)';
+  console.log(`dry-run vendor=${VENDOR} baseURL=${v.baseURL} key=${v.keyFile} ${keyInfo} bill=${BILL} report-currency=USD raw-bill-currency=${v.currency ?? 'n/a'} fx=${BILL === 'credits-unknown' ? 'null(not-used)' : FX_INPUT} models=${MODELS.join(',')} judge-price[${judgeCols}] dialogue=${DIALOGUE}${DIALOGUE === 'qq' ? ` turns=${TURNS}` : ''} arms=${SELECTED_ARMS.join(',')} cycles=${CYCLES} runs=${pf.rows.length} 预估上限=${capEst} requests_sent=0`);
+  process.exit(0);
+}
+
 preflightCostCheck();
 
-const key = MOCK ? 'mock' : fs.readFileSync('E:/Denia/keys/openrouter.key', 'utf8').trim();
+let key;
+if (MOCK) key = 'mock';
+else {
+  try { key = fs.readFileSync(VENDORS[VENDOR].keyFile, 'utf8').trim(); }
+  catch (e) { console.error(`cannot read ${VENDOR} key file ${VENDORS[VENDOR].keyFile}: ${e.code || e.name}`); process.exit(2); }
+}
 const authHeader = `Bearer ${key}`;
 const results = [];
 let total = 0;
+let totalCny = 0; // 仅 balance-delta 的原始 CNY 差累计, 备查; 聚合/上限判断一律用 total(USD)
 
 let upstreamUrl, mock;
-if (MOCK) { mock = await startMockUpstream(); upstreamUrl = mock.url; } else upstreamUrl = 'https://openrouter.ai/api';
+if (MOCK) { mock = await startMockUpstream(); upstreamUrl = mock.url; } else upstreamUrl = VENDORS[VENDOR].upstream;
 
 const outDir = path.join(__dirname, 'results');
 fs.mkdirSync(outDir, { recursive: true });
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-const outFile = path.join(outDir, `${MOCK ? 'mock' : 'real'}-${stamp}.jsonl`);
+const outFile = path.join(outDir, `${MOCK ? 'mock' : VENDOR}-${stamp}.jsonl`);
 
 outer:
 for (let cycle = 1; cycle <= CYCLES; cycle++) {
@@ -562,7 +721,8 @@ for (let cycle = 1; cycle <= CYCLES; cycle++) {
     for (const arm of arms) {
       if (total >= CAP_TOTAL) { console.log('TOTAL CAP HIT', total.toFixed(4)); break outer; }
       const r = await runOne({ model, arm, cycle, upstreamUrl, authHeader, budget: CAP_PER_MODEL });
-      total += r.cost;
+      total += r.bill_usd ?? 0; // USD 口径聚合 (balance-delta 已在源头 ÷USD_CNY, 不再拿 CNY 原值相加)
+      totalCny += r.bill_cny ?? 0;
       const driftTag = r.providerDrifted ? ' [DRIFT!]' : '';
       if (r.invalid) {
         console.error(`[c${cycle}] ${model.padEnd(30)} ${arm.padEnd(9)} INVALID: git HEAD changed ${r.gitRevStart.slice(0, 7)} -> ${r.gitRevEnd.slice(0, 7)} (result NOT written to ${outFile})`);
@@ -570,7 +730,8 @@ for (let cycle = 1; cycle <= CYCLES; cycle++) {
       }
       results.push(r);
       fs.appendFileSync(outFile, JSON.stringify(r) + '\n');
-      console.log(`[c${cycle}] ${model.padEnd(30)} ${arm.padEnd(9)} rev=${r.gitRevStart.slice(0, 7)} prov=${r.provider.padEnd(10)}${driftTag} cost=$${r.cost.toFixed(5)} nocache=$${r.noCacheCost.toFixed(5)} in=${r.tokensIn} out=${r.tokensOut} cached=${r.cached} trace=${r.correctness} quota=${r.quotaCorrectness} trunc=${r.truncated ? 'Y' : 'n'} total=$${total.toFixed(4)}`);
+      const balTxt = r.balance && Number.isFinite(r.balance.after_usd) ? ` bal$${r.balance.before_usd}->${r.balance.after_usd}` : '';
+      console.log(`[c${cycle}] ${model.padEnd(30)} ${arm.padEnd(9)} vend=${VENDOR.padEnd(9)} rev=${r.gitRevStart.slice(0, 7)} prov=${r.provider.padEnd(10)}${driftTag} bill_usd=${fmtMoney(r.bill_usd)}${balTxt} nocache=${r.noCacheCost == null ? r.priceSource : '$' + r.noCacheCost.toFixed(5)} in=${r.tokensIn} out=${r.tokensOut} cached=${r.cached} trace=${r.correctness} quota=${r.quotaCorrectness} trunc=${r.truncated ? 'Y' : 'n'} total=$${total.toFixed(4)}`);
     }
   }
 }
@@ -588,8 +749,8 @@ const variance = (a, f) => {
   const m = mean(a, f);
   return a.reduce((s, x) => s + (f(x) - m) ** 2, 0) / (a.length - 1);
 };
-console.log('\n=== summary (per model, non-truncated runs averaged) ===');
-console.log('model'.padEnd(30) + 'arm        n  provider    cost$    sd$      nocache$  in_tok  cached  trace quota');
+console.log(`\n=== summary (per model, non-truncated runs averaged; vendor=${VENDOR} billing=${BILL}) ===`);
+console.log('model'.padEnd(30) + 'arm        n  provider    bill_usd sd$      nocache$  in_tok  cached  trace quota   (USD@fx=' + FX_INPUT + ')');
 for (const [m, s] of Object.entries(sum)) {
   const allProvs = new Set();
   let anyDrift = false;
@@ -598,14 +759,14 @@ for (const [m, s] of Object.entries(sum)) {
     const armProvs = [...new Set(ok.flatMap(r => r.providers || [r.provider]))];
     for (const p of armProvs) allProvs.add(p);
     if (ok.some(r => r.providerDrifted)) anyDrift = true;
-    const sd = Math.sqrt(variance(ok, r => r.cost));
+    const sd = Math.sqrt(variance(ok, r => r.bill_usd));
     console.log(
       m.padEnd(30) + arm.padEnd(11) +
       String(ok.length).padEnd(3) +
       (armProvs.join(',') || 'n/a').padEnd(12) +
-      mean(ok, r => r.cost).toFixed(5).padEnd(9) +
+      (Number.isFinite(mean(ok, r => r.bill_usd)) ? mean(ok, r => r.bill_usd).toFixed(5) : 'null').padEnd(9) +
       sd.toFixed(5).padEnd(9) +
-      mean(ok, r => r.noCacheCost).toFixed(5).padEnd(10) +
+      (Number.isFinite(mean(ok, r => r.noCacheCost)) ? mean(ok, r => r.noCacheCost).toFixed(5) : 'null').padEnd(10) +
       String(mean(ok, r => r.tokensIn).toFixed(0)).padEnd(8) +
       String(mean(ok, r => r.cached).toFixed(0)).padEnd(8) +
       `${ok.filter(r => r.correctness).length}/${ok.length}`.padEnd(6) +
@@ -616,19 +777,23 @@ for (const [m, s] of Object.entries(sum)) {
   const t = (s.treatment || []).filter(r => !r.truncated);
   const ps = (s['pre-slim'] || []).filter(r => !r.truncated);
   if (b.length && t.length) {
-    const nc = (1 - mean(t, r => r.noCacheCost) / mean(b, r => r.noCacheCost)) * 100;
-    const rc = (1 - mean(t, r => r.cost) / mean(b, r => r.cost)) * 100;
-    console.log(`  -> ${m} [UAO vs base]: nocache delta ${nc.toFixed(1)}%  real-billing delta ${rc.toFixed(1)}%`);
+    const hasNoCache = [...t, ...b].every(r => typeof r.noCacheCost === 'number');
+    const hasMoney = [...t, ...b].every(r => typeof r.bill_usd === 'number');
+    const nc = hasNoCache ? ((1 - mean(t, r => r.noCacheCost) / mean(b, r => r.noCacheCost)) * 100).toFixed(1) + '%' : 'n/a';
+    const rc = hasMoney ? ((1 - mean(t, r => r.bill_usd) / mean(b, r => r.bill_usd)) * 100).toFixed(1) + '%' : 'n/a';
+    console.log(`  -> ${m} [UAO vs base]: nocache delta ${nc}  real-billing delta ${rc}`);
   }
   if (b.length && ps.length) {
-    const nc = (1 - mean(ps, r => r.noCacheCost) / mean(b, r => r.noCacheCost)) * 100;
-    const rc = (1 - mean(ps, r => r.cost) / mean(b, r => r.cost)) * 100;
-    console.log(`  -> ${m} [pre-slim ceiling vs base]: nocache delta ${nc.toFixed(1)}%  real-billing delta ${rc.toFixed(1)}%`);
+    const hasNoCache = [...ps, ...b].every(r => typeof r.noCacheCost === 'number');
+    const hasMoney = [...ps, ...b].every(r => typeof r.bill_usd === 'number');
+    const nc = hasNoCache ? ((1 - mean(ps, r => r.noCacheCost) / mean(b, r => r.noCacheCost)) * 100).toFixed(1) + '%' : 'n/a';
+    const rc = hasMoney ? ((1 - mean(ps, r => r.bill_usd) / mean(b, r => r.bill_usd)) * 100).toFixed(1) + '%' : 'n/a';
+    console.log(`  -> ${m} [pre-slim ceiling vs base]: nocache delta ${nc}  real-billing delta ${rc}`);
   }
   console.log(`  -> ${m} providers: [${[...allProvs].join(', ')}] consistent=${allProvs.size === 1 && !anyDrift ? 'YES' : 'NO (DRIFT!)'}`);
   const trunc = [...(s.baseline || []), ...(s.treatment || []), ...(s['pre-slim'] || [])].filter(r => r.truncated);
   if (trunc.length) console.log(`  !! ${trunc.length} truncated run(s) excluded`);
 }
-console.log(`\nspent $${total.toFixed(4)} (cap $${CAP_TOTAL})  detail: ${outFile}`);
+console.log(`\nspent $${total.toFixed(4)} USD (fx=${FX_INPUT}, cap $${CAP_TOTAL})${totalCny ? `  raw-CNY-total ¥${totalCny.toFixed(4)} (留档,不进聚合)` : ''}  detail: ${outFile}`);
 if (mock) console.log(`mock upstream got ${mock.stats.requests} reqs, max body=${mock.stats.maxInputBytes}B`);
 process.exit(0);
