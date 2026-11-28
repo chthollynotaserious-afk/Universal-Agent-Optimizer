@@ -45,7 +45,7 @@ provider-side cache wobble cannot masquerade as a saving.
 | `mimo-v2.6-flash` | ⚠ +4.2 % | ⚠ +1.5 % | 2/2 | both columns up |
 | `hy4-flash` | ⚠ +6.7 % | ⚠ +16.4 % | 3/3 | both columns up, worst bill |
 | `deepseek-v4.1-flash` (before our fix) | −33.9 % | ⚠ **+81.0 %** | 2/2 | see below |
-| **median of 22 models** | **−35.6 %** | **−16.1 %** | | 19 of 22 improve on both columns |
+| **median of 22 models** | **−35.6 %** | **−16.1 %** | | 19 of 22 cut volume, 19 cut the bill, 18 do both |
 
 End-to-end, on a QQ-bot-shaped workload (12 turns, one provider locked):
 
