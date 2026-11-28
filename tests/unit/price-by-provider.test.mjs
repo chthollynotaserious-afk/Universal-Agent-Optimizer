@@ -54,16 +54,16 @@ test('same model id, two providers -> different profiles', () => withTable(provi
   assert.ok(Math.abs(ratesAt(MODEL, 0, undefined, 'wafer').cacheHit - 0.018) < 1e-9);
 }));
 
-test('observed upstream provider drives the NEXT classification; unknown provider falls back to the wildcard', () => withTable(providersTable, () => {
+test('observed upstream provider drives the NEXT classification; unknown provider falls back to the most conservative node', () => withTable(providersTable, () => {
   const { value, lines } = silenceWarn(() => {
-    const first = resolveModelProfile(MODEL, { env: noEnv }); // nothing observed -> wildcard (Wafer) price
+    const first = resolveModelProfile(MODEL, { env: noEnv }); // nothing observed -> most conservative node (Baidu, 50x discount)
     observeProvider(MODEL, 'baidu');
     const second = resolveModelProfile(MODEL, { env: noEnv });
-    observeProvider(MODEL, 'some-new-node'); // not in the table -> wildcard again
+    observeProvider(MODEL, 'some-new-node'); // not in the table -> conservative node again
     const third = resolveModelProfile(MODEL, { env: noEnv });
     return [first.name, second.name, third.name];
   });
-  assert.deepEqual(value, ['output-first', 'cache-protect', 'output-first']);
+  assert.deepEqual(value, ['cache-protect', 'cache-protect', 'cache-protect']);
   assert.ok(lines.some((l) => l.includes('price spread')));
 }));
 
@@ -118,3 +118,24 @@ test('array listing with repeated id + provider field builds the provider dimens
   process.env.UAO_PRICE_STRICT = '1';
   try { assert.throws(() => ratesAt('nope/never-heard-of-it', 0, undefined, 'baidu'), /UAO_PRICE_STRICT/); } finally { delete process.env.UAO_PRICE_STRICT; }
 });
+test('unknown provider + two nodes in table -> cache-protect, never output-first (conservative fallback)', () => withTable(providersTable, () => {
+  const { value } = silenceWarn(() => ({
+    none: resolveModelProfile(MODEL, { env: noEnv }),
+    stranger: resolveModelProfile(MODEL, { env: noEnv, provider: 'never-seen' }),
+  }));
+  assert.equal(value.none.name, 'cache-protect');
+  assert.equal(value.stranger.name, 'cache-protect');
+  assert.ok(value.none.cacheDiscount >= 50 - 0.01);
+  // order in the table must not matter
+  const rev = { [MODEL]: { pricing: WAFER, providers: { baidu: { pricing: BAIDU }, wafer: { pricing: WAFER } } } };
+  withTable(rev, () => assert.equal(silenceWarn(() => resolveModelProfile(MODEL, { env: noEnv })).value.name, 'cache-protect'));
+}));
+
+test('adapter passes response.provider through; afterResponse observes it', () => withTable(providersTable, async () => {
+  const { OpenAICompatibleAdapter } = await import('../../src/adapters/openai-compatible.js');
+  const optimizer = new UniversalAgentOptimizer({});
+  const adapter = new OpenAICompatibleAdapter({ optimizer, provider: 'openrouter' });
+  silenceWarn(() => resolveModelProfile(MODEL, { env: noEnv }));
+  await adapter.recordResponse({ conversationKey: 'k', sessionId: 's' }, { model: MODEL, provider: 'Wafer', usage: { prompt_tokens: 10, completion_tokens: 5 } });
+  assert.equal(resolveModelProfile(MODEL, { env: noEnv }).name, 'output-first');
+}));

@@ -72,6 +72,7 @@ export class OpenAICompatibleAdapter extends BaseAgentAdapter {
         usage: response.usage || {},
         observed: Boolean(response.usage),
         baselineUsage: meta.baselineUsage,
+        upstreamProvider: response.provider,
       },
       prepared
     );

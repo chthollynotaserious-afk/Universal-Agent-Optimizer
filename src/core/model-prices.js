@@ -427,6 +427,15 @@ function noteSpread(model, entry) {
     + 'provider unknown so the model-level price is used and the profile may be wrong. Set the provider or UAO_MODEL_PROFILE.');
 }
 
+/** Unknown provider: take the node with the highest cache discount (miss/hit) -> the most prefix-protective profile.
+ *  Wrongly choosing output-first would rewrite history and break the cache; wrongly choosing cache-protect only saves a bit less. */
+function mostConservativeNode(entry) {
+  const disc = (e) => { const o = e?.off; return o && o.cacheHit > 0 ? o.cacheMiss / o.cacheHit : 0; };
+  let best = entry;
+  for (const e of Object.values(entry.providers)) if (disc(e) > disc(best)) best = e;
+  return best === entry ? entry : { ...best, providers: entry.providers };
+}
+
 /** Pick the provider-specific price when the provider is known; otherwise warn on a wide spread and keep the wildcard. */
 export function applyProvider(entry, model, provider) {
   if (!entry?.providers) return { entry, providerResolved: false };
@@ -434,7 +443,7 @@ export function applyProvider(entry, model, provider) {
   const hit = providerEntry(entry, p);
   if (hit) return { entry: { ...hit, providers: entry.providers }, providerResolved: true, provider: p };
   noteSpread(model, entry);
-  return { entry, providerResolved: false };
+  return { entry: mostConservativeNode(entry), providerResolved: false };
 }
 
 function resolveModelEntry(model, table = DEFAULT_PRICE_TABLE, provider = null) {
