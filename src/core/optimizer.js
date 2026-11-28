@@ -210,19 +210,20 @@ export class UniversalAgentOptimizer {
 
     for (const msg of (ctx.messages || [])) {
       const eligible = isEligible(msg);
-      if (!eligible || profile.toolOutput === 'none') {
+      if (!eligible) {
         messages.push(msg);
         continue;
       }
       const compressOne = () => compressMsg(msg);
-      if (st.cacheFrozen) {
+      if (st.cacheFrozen || profile.toolOutput === 'none') {
+        // output-first (none): entry normalisation only -> lossless slimming of first-seen outputs, ledgered so replays stay byte-identical.
         // A: session is served from cache -> history is immutable. Seen messages keep their exact earlier form;
         // first-seen ones skip the lossy compressor (only lossless slimming, which touches the new tail only).
         const k = frozenKeyOf(msg);
         let f = st.frozenToolOutputs.get(k);
         if (!f) {
           f = { content: this.retentionStore.compact(msg.content).text, compressedBy: null };
-          this.cacheGuardCounts.frozenSkippedBytes += msg.content.length;
+          if (st.cacheFrozen) this.cacheGuardCounts.frozenSkippedBytes += msg.content.length;
           if (st.frozenToolOutputs.size >= 2000) st.frozenToolOutputs.delete(st.frozenToolOutputs.keys().next().value);
           st.frozenToolOutputs.set(k, f);
         }
