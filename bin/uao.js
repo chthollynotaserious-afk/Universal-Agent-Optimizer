@@ -9,19 +9,22 @@
  *   uao uninstall [--profile <name>] [--config <path>] [--purge-data] [--lang auto|en|zh-CN]
  *   uao proxy     [--port 8787] [--host 127.0.0.1] [--upstream <url>] [--provider openai] [--ledger <file>]
  *   uao benchmark [--json]
+ *   uao run --plan [<path>] [--dry-run] [harness flags...]   # passthrough to tests/benchmark/empirical/real-ab.mjs (NDJSON out)
+ *   uao plan check [--plan <path>] [--json]                  # validate benchmark/plan.full.json (runs/cost/budget)
  *   uao inspect-ledger <jsonl-path> [--json]
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { UniversalAgentOptimizer } from '../src/core/optimizer.js';
 import { UniversalTokenLedger } from '../src/observability/token-ledger.js';
 import { createProxyServer } from '../src/proxy/server.js';
 import { runAllBenchmarks } from '../tests/benchmark/run-benchmark.mjs';
 import { msg, resolveLang, t } from '../src/cli/i18n.js';
 import { runSetup } from '../src/cli/setup.js';
-import { runDoctor } from '../src/cli/doctor.js';
+import { runDoctor, validatePlanFile, resolvePlanPath } from '../src/cli/doctor.js';
 import { runUninstall } from '../src/cli/uninstall.js';
 import { CLIENT_TYPES, buildClientConfig, isValidClient } from '../src/cli/client-config.js';
 
@@ -33,6 +36,63 @@ function readPackageVersion() {
   } catch {
     return '0.0.0';
   }
+}
+
+const CLI_DIR = path.dirname(fileURLToPath(import.meta.url));
+const CLI_REPO_ROOT = path.resolve(CLI_DIR, '..');
+const HARNESS_REL_PATH = path.join('tests', 'benchmark', 'empirical', 'real-ab.mjs');
+const PLAN_DEFAULT_REL_PATH = path.join('benchmark', 'plan.full.json');
+
+// `uao run` 是薄壳: run 之后的原始参数原样交给 harness, 唯一替用户补的是 --plan 的默认路径。
+export function buildHarnessArgv(rawArgv = []) {
+  const out = [];
+  for (let i = 0; i < rawArgv.length; i += 1) {
+    const tok = String(rawArgv[i]);
+    if (tok === '--plan') {
+      const next = rawArgv[i + 1];
+      if (next === undefined || String(next).startsWith('-')) {
+        out.push('--plan', path.join(CLI_REPO_ROOT, PLAN_DEFAULT_REL_PATH));
+        continue;
+      }
+      out.push('--plan', String(next));
+      i += 1;
+      continue;
+    }
+    if (tok === '--plan=') {
+      out.push('--plan', path.join(CLI_REPO_ROOT, PLAN_DEFAULT_REL_PATH));
+      continue;
+    }
+    out.push(tok);
+  }
+  return out;
+}
+
+function formatPlanReport(res, lang) {
+  const s = res.stats;
+  const lines = [
+    t(lang, `=== Benchmark plan check ===`, `=== 基准计划检查 ===`),
+    t(lang, `plan: ${res.path}`, `计划文件：${res.path}`),
+    s
+      ? t(
+          lang,
+          `entries=${s.models} runnable=${s.runnable} excluded=${s.excluded} runs/arm=${s.runsPerArm} expected NDJSON lines=${s.expectedNdjsonLines}`,
+          `条目=${s.models} 可跑=${s.runnable} 排除=${s.excluded} 每臂次数=${s.runsPerArm} 预期 NDJSON 行数=${s.expectedNdjsonLines}`,
+        )
+      : '',
+    s
+      ? t(
+          lang,
+          `sum costN12*(runs/${s.runsPerArm}) = $${s.sumCostN12Usd} vs budget $${s.budgetUsd} + auto-top-up $${s.autoTopUpUsd} = $${s.capUsd}`,
+          `ΣcostN12*(runs/${s.runsPerArm}) = $${s.sumCostN12Usd} 对比预算 $${s.budgetUsd} + 自动充值 $${s.autoTopUpUsd} = $${s.capUsd}`,
+        )
+      : '',
+    ...res.problems.slice(0, 20).map((p) => `[FAIL] ${p.code}${p.id ? ` [${p.id}]` : ''}: ${p.message}`),
+    res.problems.length > 20 ? `... +${res.problems.length - 20} more` : '',
+    res.ok
+      ? t(lang, 'Result: OK — plan is consistent and within budget.', '结果：通过 —— 计划自洽且在上限内。')
+      : t(lang, `Result: ${res.problems.length} problem(s) — fix ${PLAN_DEFAULT_REL_PATH} before spending.`, `结果：发现 ${res.problems.length} 个问题 —— 花钱前先改 ${PLAN_DEFAULT_REL_PATH}。`),
+  ].filter(Boolean);
+  return lines.join('\n');
 }
 
 export function parseArgs(argv = []) {
@@ -82,6 +142,8 @@ export function formatHelpText(version = readPackageVersion(), lang = 'en') {
     '  uao uninstall [--profile <name>] [--config <path>] [--purge-data] [--dry-run] [--yes] [--lang auto|en|zh-CN]',
     '  uao proxy --upstream <url> [--port 8787] [--host 127.0.0.1] [--provider openai] [--ledger <file>]',
     '  uao benchmark [--json]',
+    '  uao run --plan [<path>] [--dry-run] [--rpm N] [--output <path>] [--usd-cny N] [--no-thinking <form>] [harness flags...]',
+    '  uao plan check [--plan <path>] [--json]',
     '  uao inspect-ledger <jsonl-path> [--json]',
     '  uao --help | --version',
     '',
@@ -91,6 +153,8 @@ export function formatHelpText(version = readPackageVersion(), lang = 'en') {
     '  uao print-config --client claude-code',
     '  uao proxy --upstream https://api.openai.com --port 8787',
     '  uao benchmark --json',
+    '  uao run --plan --dry-run',
+    '  uao plan check',
     '  uao inspect-ledger ./data/ledger.jsonl',
     '',
     t(
@@ -147,6 +211,53 @@ export async function runCli(argv = [], io = { stdout: console.log, stderr: cons
 
   if (command === 'uninstall') {
     return runUninstall(flags, io, lang);
+  }
+
+  if (command === 'run') {
+    const harnessPath = path.join(CLI_REPO_ROOT, HARNESS_REL_PATH);
+    if (!fs.existsSync(harnessPath)) {
+      const errText = t(lang, `Benchmark harness not found: ${harnessPath}`, `找不到基准 harness：${harnessPath}`);
+      io.stderr(errText);
+      return { code: 1, error: errText };
+    }
+    const at = argv.indexOf('run');
+    const raw = at >= 0 ? argv.slice(at + 1) : [];
+    if (raw.length === 0) {
+      const errText = t(
+        lang,
+        `uao run needs arguments, e.g. "uao run --plan --dry-run" (default plan: ${PLAN_DEFAULT_REL_PATH})`,
+        `uao run 需要参数，例如 "uao run --plan --dry-run"（默认计划：${PLAN_DEFAULT_REL_PATH}）`,
+      );
+      io.stderr(errText);
+      return { code: 1, error: errText };
+    }
+    const child = spawnSync(process.execPath, [harnessPath, ...buildHarnessArgv(raw)], {
+      cwd: CLI_REPO_ROOT,
+      stdio: 'inherit',
+      windowsHide: true,
+    });
+    if (child.error) {
+      const errText = String(child.error.message || child.error);
+      io.stderr(errText);
+      return { code: 1, error: errText };
+    }
+    return { code: child.status === null ? 1 : child.status };
+  }
+
+  if (command === 'plan') {
+    const sub = String(positionals[1] || 'check').toLowerCase();
+    if (sub !== 'check') {
+      const errText = t(lang, `uao plan: unknown subcommand "${sub}" (only "check")`, `uao plan：未知子命令 "${sub}"（只支持 check）`);
+      io.stderr(errText);
+      return { code: 1, error: errText };
+    }
+    const res = validatePlanFile(resolvePlanPath(flags, CLI_REPO_ROOT));
+    if (flags.json) {
+      io.stdout(JSON.stringify({ plan: res.path, ok: res.ok, code: res.code, stats: res.stats, problems: res.problems }, null, 2));
+    } else {
+      io.stdout(formatPlanReport(res, lang));
+    }
+    return { code: res.ok ? 0 : 1, output: res.ok ? 'ok' : res.code };
   }
 
   if (command === 'benchmark') {

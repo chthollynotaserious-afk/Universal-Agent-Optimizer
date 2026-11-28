@@ -94,6 +94,14 @@ node bin/uao.js doctor                                # 什么接通了、什么
 
 所以 UAO 按 `(模型, 节点)` 二维解析价格；拿不到节点时，**取对缓存最友好的那套**。理由：猜错成"该压缩"的代价，比猜错成"该保缓存"高一个数量级。
 
+## 为什么要有这一层
+
+网关和 SDK——LiteLLM、各家官方客户端、挡在 vLLM / SGLang 前面的代理——在缓存这件事上把整条 prompt 当成一个不透明的字符串：前缀对上了就按缓存价计费，对不上就全价。这是**整条 prompt 粒度**的决定，而 agent 循环要的是**逐条记录**粒度的决定：*这条工具结果，值不值得为了后面十轮保持字节不变？*
+
+UAO 把这个问题上移到判定层，用当前真正在计费的那张价目表来回答：拿缓存折扣（`miss ÷ hit`）与输出单价（`miss ÷ out`）比大小。折扣占优就保护前缀、原文照发；输出占优就压缩尾部，因为重生成比守住这块缓存便宜。于是同一串对话在 Kimi K2（50×）与 GLM-4.5（1.3×）上必然得到不同决定——这恰恰是整条 prompt 粒度的缓存策略表达不了的。
+
+这是**上游补齐之前的过渡补丁，不是提供商缓存的替代品**。UAO 不会凭空造出缓存，也不会承诺比官方价目表更低的账单；它只是不再白白丢掉提供商已经给出的折扣。这件事的长期归属在上游——请求体里应当有"逐段保护"的提示位。在那之前，需要一个同时看得见消息列表和价目表的层，这就是 [`src/core/cache-economics.js`](./src/core/cache-economics.js) 与工具输出留存存储存在的理由。等提供商提供了提示位接口，这一层就从"改写引擎"退化成"提示生成器"。
+
 ## 局限性（诚实边界）
 
 - 仅对 `role:"tool"` 的工具输出生效，`role:"user"` 消息一律不动。
@@ -371,6 +379,27 @@ docs/                                # 竞品审计、架构设计、Benchmark �
 复现：`node tests/benchmark/empirical/real-ab.mjs --mock --cycles 1`（零成本验管线），
 详表见 [`tests/benchmark/empirical/REPORT-2026-11-28.zh-CN.md`](./tests/benchmark/empirical/REPORT-2026-11-28.zh-CN.md)。
 
+### 被排除的模型：`benchmark/plan.full.json` 中 `runs: 0` 的条目
+
+发布计划跑 22 个模型、每臂 12 次，合计 \$16.3812 USD，在 $15.02 余额 + $2.00 自动充值之内。下面 **11 个** id **仍留在文件里**，只是 `runs: 0` 并写明原因——它们每一个都已经在 `real-*.jsonl` 里出现过，缺口是量出来的，不是猜的。（`real-*.jsonl` 里一共出现 33 个不同的 model id：22 个有预算记录，就是下面这 11 个没有；计划只列数据里真出现过的 id，不为了凑整数凭记忆补。）`uao plan check` 会拒绝 `runs: 0` 却没有 reason 的条目；`npm run accept` 会把下表与 plan 双向比对，数量不可能悄悄漂移。
+
+<!-- uao:plan-exclusions:start -->
+| 模型 | 为什么不在 22 个之列（`reason` 原文照抄 `benchmark/plan.full.json`） |
+| --- | --- |
+| `amazon/nova-premier-v1` | no-data: qualifying records base=0/uao=0 (<2 per arm); raw rows seen=2 |
+| `anthropic/claude-fable-5.2` | no-data: qualifying records base=1/uao=1 (<2 per arm); raw rows seen=2 |
+| `baidu/ernie-light-dt-1.0-intl` | no-data: qualifying records base=1/uao=1 (<2 per arm); raw rows seen=2 |
+| `cohere/command-a-plus` | no-data: qualifying records base=1/uao=0 (<2 per arm); raw rows seen=2 |
+| `google/gemini-4-neon` | no-data: qualifying records base=1/uao=1 (<2 per arm); raw rows seen=2 |
+| `kimi-k3` | no-budget-record: 5 run-row(s) in real-*.jsonl (real-moonshot-kimi-k3-1643.jsonl) as vendor=moonshot, billed by balance delta rather than the OpenRouter price table, and it has no cost_n12 entry in budget-n12.json — its spend cannot be budgeted by this plan |
+| `meta-llama/llama-4-maverick` | no-data: qualifying records base=1/uao=1 (<2 per arm); raw rows seen=2 |
+| `minimax/minimax-m2.7` | no-data: qualifying records base=3/uao=0 (<2 per arm); raw rows seen=6 |
+| `nvidia/nemotron-3-ultra-550b-a55b` | no-data: qualifying records base=1/uao=1 (<2 per arm); raw rows seen=2 |
+| `openai/gpt-6.2-astra` | no-data: qualifying records base=1/uao=1 (<2 per arm); raw rows seen=2 |
+| `stepfun/step-5-preview` | no-data: qualifying records base=1/uao=1 (<2 per arm); raw rows seen=2 |
+<!-- uao:plan-exclusions:end -->
+
+
 ---
 
 ## 本地开发与测试
@@ -388,7 +417,17 @@ npm run test:regression
 
 # 运行 10 场景零费用模拟 Benchmark
 npm run benchmark
+
+# 校验发布计划与"零请求"排期（不发任何 API 请求）
+npm run plan:check
+npm run plan:dry-run
+
+# 验收套件 A–G：计划形态、预算合计、NDJSON 排期、分位数 / 置信区间算法
+npm run accept
 ```
+
+`npm run accept` 是发布闸门：它把 `benchmark/plan.full.json` 当作唯一事实来源，重算 `Σ costN12USD × runs/12`，
+并验证 `uao run --plan --dry-run` 在不碰网络的前提下产出 528 行 NDJSON（baseline 264 / treatment 264）。
 
 ---
 

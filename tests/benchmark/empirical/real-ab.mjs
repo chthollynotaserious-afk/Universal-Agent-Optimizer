@@ -16,6 +16,11 @@
 //   node real-ab.mjs --dialogue qq --models deepseek/deepseek-v4.1-flash --cycles 1 --arm all --turns 12 --cap 0.10
 //   node real-ab.mjs --vendor tokenplan --models glm-5.3 --dialogue qq --turns 2 --arm baseline --dry-run
 //   node real-ab.mjs --vendor moonshot --models kimi-k3 --cycles 1     # CNY via /users/me/balance delta
+// Plan-driven run (releasable mode): --plan decides how many runs each model gets per arm,
+// overriding --cycles; entries with runs=0 are skipped (they live in the README exclusion table).
+// Output is NDJSON, one line per run (per arm): default results/run.jsonl under --plan, change with --output.
+//   node real-ab.mjs --plan ../../../benchmark/plan.full.json --dry-run
+//   node real-ab.mjs --plan ../../../benchmark/plan.full.json --rpm 2 --output ../../../results/run.jsonl
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -41,13 +46,50 @@ const flag = (n, d) => { const i = argv.indexOf('--' + n); return i >= 0 ? argv[
 const has = (n) => argv.includes('--' + n);
 
 const MOCK = has('mock');
-const CYCLES = Number(flag('cycles', 2));
-const CAP_TOTAL = Number(flag('cap', 4.2));
+// --cycles (别名 --n): 每臂跑几次; --plan 存在时由 plan 里每个模型的 runs 覆盖
+const CYCLES = Number(flag('cycles', flag('n', 2)));
+if (!Number.isInteger(CYCLES) || CYCLES < 1) {
+  console.error(`Invalid --cycles/--n "${flag('cycles', flag('n', 2))}" (need a positive integer)`);
+  process.exit(2);
+}
+const CAP_FLAG = has('cap') ? String(flag('cap', '')) : ''; // 空串 = 没显式给 --cap; --plan 时用 plan 预算兜底
 const CAP_PER_MODEL = Number(flag('modelcap', 0.8));
 const MAXTOK = Number(flag('maxtok', 700));
 const EFFORT = flag('effort', 'low'); // '', low, medium, high
 const DIALOGUE = flag('dialogue', 'full');
 const TURNS = Math.max(1, Math.round(Number(flag('turns', 24)) || 24));
+
+// ---- --rpm <n>: 按厂商设最小间隔 (0=不限, 默认 0). n=3 → 每 20s 一次(+250ms 余量,防边界 429).
+// 所有真实供应商请求 (chat/重试/余额/probe) 一律过这道闸; mock 本地流量不受闸影响.
+const RPM = Number(flag('rpm', 0));
+if (!Number.isFinite(RPM) || RPM < 0) {
+  console.error(`Invalid --rpm "${flag('rpm', 0)}" (0 = unlimited, positive number = requests per minute)`);
+  process.exit(2);
+}
+const RPM_INTERVAL = RPM > 0 ? Math.ceil(60000 / RPM) + 250 : 0;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let lastReqAt = 0;
+async function rpmGate() {
+  if (!RPM_INTERVAL || MOCK) return;
+  const wait = lastReqAt + RPM_INTERVAL - Date.now();
+  if (wait > 0) await sleep(wait);
+  lastReqAt = Date.now();
+}
+
+// ---- --no-thinking <form>: 关推理参数 (form 由 --probe-nothinking 探明后回填). kimi-k3 默认开推理是空 content 根因.
+const NO_THINKING = String(flag('no-thinking', '') || '').trim();
+const NO_THINKING_FORMS = ['enable_thinking', 'thinking_disabled', 'reasoning_effort_none'];
+if (NO_THINKING && !NO_THINKING_FORMS.includes(NO_THINKING)) {
+  console.error(`Invalid --no-thinking "${NO_THINKING}" (valid forms: ${NO_THINKING_FORMS.join('|')}; run --probe-nothinking first to discover which one works)`);
+  process.exit(2);
+}
+const PROBE_NOT = has('probe-nothinking');
+function applyNoThinking(body) {
+  if (!NO_THINKING) return;
+  if (NO_THINKING === 'enable_thinking') body.enable_thinking = false;
+  else if (NO_THINKING === 'thinking_disabled') body.thinking = { type: 'disabled' };
+  else if (NO_THINKING === 'reasoning_effort_none') { body.reasoning_effort = 'none'; delete body.reasoning; }
+}
 
 // ---- vendor routing: single source of truth, one table (no scattered literals) ----
 // baseURL = 对外文档口径(含 /v1); upstream = 喂给 proxy 的根(proxy 自己拼 /v1/chat/completions)。
@@ -87,7 +129,7 @@ const DRY = has('dry-run'); // 只解析+打印,零请求
 const FX_INPUT = String(flag('usd-cny', '') || process.env.UAO_USD_CNY || '7.10').trim();
 const USD_CNY = Number(FX_INPUT);
 if (!Number.isFinite(USD_CNY) || USD_CNY <= 0) {
-  console.error(`Invalid fx "${FX_INPUT}" — need a positive number (--usd-cny 7.10 or UAO_USD_CNY=7.10)`);
+  console.error(`Invalid fx "${FX_INPUT}" -- need a positive number (--usd-cny 7.10 or UAO_USD_CNY=7.10)`);
   process.exit(2);
 }
 const cnyToUsd = (v) => (Number.isFinite(v) ? Math.round((v / USD_CNY) * 1e6) / 1e6 : null);
@@ -127,6 +169,79 @@ const DEFAULT_MODELS_BY_VENDOR = {
   moonshot: ['kimi-k3'],
 };
 const MODELS = (flag('models', '') || DEFAULT_MODELS_BY_VENDOR[VENDOR].join(',')).split(',').map(s => s.trim()).filter(Boolean);
+
+// ---- --plan <path>: 用 benchmark/plan.full.json 决定"每个模型每臂跑几次", 覆盖 --cycles/--n.
+// runs=0 的模型直接跳过 (它们是 README 排除表里的成员), runs>0 必须有正 costN12USD —— 不满足就 exit 2.
+// 只跑 vendor 与当前 --vendor 一致的条目; 跨厂商预算口径不同, 不能混在一份 plan 里一起扣钱.
+const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
+const PLAN_PATH = flag('plan', '');
+const OUTPUT_FLAG = flag('output', '');
+let RUN_STAMP = ''; // 主循环开始时写入,非 plan 模式的默认文件名要用
+const PLAN_BY_ID = new Map();
+let PLAN = null;
+if (PLAN_PATH) {
+  const abs = path.resolve(String(PLAN_PATH).trim());
+  let doc = null;
+  try {
+    doc = JSON.parse(fs.readFileSync(abs, 'utf8'));
+  } catch (e) {
+    console.error(`INVALID plan "${abs}": ${e.code || e.name || ''} ${e.message}`.trim());
+    process.exit(2);
+  }
+  if (!doc || doc.schemaVersion !== 1 || !Array.isArray(doc.models) || doc.models.length === 0) {
+    console.error(`INVALID plan "${abs}": requires schemaVersion=1 and non-empty models[]`);
+    process.exit(2);
+  }
+  for (const m of doc.models) {
+    if (!m || typeof m.id !== 'string' || !m.id) {
+      console.error(`INVALID plan "${abs}": an entry is missing id`);
+      process.exit(2);
+    }
+    const runs = Number(m.runs);
+    if (!Number.isInteger(runs) || runs < 0) {
+      console.error(`INVALID plan "${abs}": ${m.id} runs must be a non-negative integer (got ${JSON.stringify(m.runs)})`);
+      process.exit(2);
+    }
+    if (runs > 0 && !(Number(m.costN12USD) > 0)) {
+      console.error(`INVALID plan "${abs}": ${m.id} runs>0 but no positive costN12USD (budget cannot be verified)`);
+      process.exit(2);
+    }
+    if (runs === 0 && !String(m.reason ?? '').trim()) {
+      console.error(`INVALID plan "${abs}": ${m.id} runs=0 requires a non-empty reason`);
+      process.exit(2);
+    }
+    PLAN_BY_ID.set(m.id, m);
+  }
+  PLAN = { abs, doc, runsPerArm: Number(doc.runsPerArm) || 12 };
+  const runnable = PLAN_BY_ID.size
+    ? [...PLAN_BY_ID.values()].filter((m) => Number(m.runs) > 0 && String(m.vendor || 'openrouter') === VENDOR).map((m) => m.id)
+    : [];
+  const cliFilter = has('models') ? MODELS : [];
+  const picked = cliFilter.length ? runnable.filter((id) => cliFilter.includes(id)) : runnable;
+  if (!picked.length) {
+    console.error(`plan "${abs}" has no models with runs>0 for vendor=${VENDOR} (${has('models') ? 'empty after --models filter' : 'no entries for this vendor'})`);
+    process.exit(2);
+  }
+  MODELS.length = 0;
+  MODELS.push(...picked); // 就地改写: MODELS 是 const,后续所有引用一起生效
+}
+const runsFor = (id) => (PLAN && PLAN_BY_ID.has(id) ? Number(PLAN_BY_ID.get(id).runs) : CYCLES);
+const MAX_RUNS = PLAN ? Math.max(...MODELS.map((id) => runsFor(id))) : CYCLES;
+const PLAN_CAP = PLAN && Number.isFinite(Number(PLAN.doc.budgetUSD)) && Number.isFinite(Number(PLAN.doc.autoTopUpUSD))
+  ? Number(PLAN.doc.budgetUSD) + Number(PLAN.doc.autoTopUpUSD)
+  : null;
+const CAP_TOTAL = Number(CAP_FLAG || (PLAN_CAP != null ? PLAN_CAP : (BILL === 'token-table' ? 4.2 : 1e9)));
+if (!Number.isFinite(CAP_TOTAL) || CAP_TOTAL <= 0) {
+  console.error(`invalid --cap: ${CAP_FLAG}`);
+  process.exit(2);
+}
+// 两个口径: planFileSum = 整份 plan 的 ΣcostN12*(runs/runsPerArm) (doctor/验收对账用);
+// plannedUsd = 本次真正排期(--models 过滤后)的同一算法, 用来当 --cap 闸门。
+const planFileSum = () => [...PLAN_BY_ID.values()].reduce((a, m) => a + (Number(m.costN12USD) || 0) * (Number(m.runs) / (PLAN ? PLAN.runsPerArm : 12)), 0);
+const plannedUsd = () => MODELS.reduce((a, id) => {
+  const m = PLAN_BY_ID.get(id);
+  return a + (Number(m?.costN12USD) || 0) * (Number(m?.runs) || 0) / (PLAN ? PLAN.runsPerArm : 12);
+}, 0);
 
 // per-1M USD, snapshot from OpenRouter /models 2026-11-28
 const P = {
@@ -206,6 +321,7 @@ function priceFor(model) {
 
 // moonshot 真钱:订阅制之外的余额接口(Bearer)。取不到就 cost=null,不编数。
 async function fetchMoonshotBalance(authorization) {
+  await rpmGate(); // 真请求也过 rpm 闸
   const r = await fetch(`${VENDORS.moonshot.baseURL}/users/me/balance`, { headers: { authorization, accept: 'application/json' } });
   if (!r.ok) throw new Error(`balance HTTP ${r.status}`);
   const j = await r.json();
@@ -486,7 +602,7 @@ async function runOne({ model, arm, cycle, upstreamUrl, authHeader, budget }) {
   const log = [];
   const providersSeen = new Set();
   let cost = 0, noCacheCost = 0, tokensIn = 0, tokensOut = 0, cached = 0, fail = 0;
-  let correctness = null, quotaCorrectness = null, traceReply = '', quotaReply = '', truncated = false, promptEst = isQQ ? 10000 : 4000;
+  let correctness = null, quotaCorrectness = null, traceReply = '', quotaReply = '', truncated = false, failReason = null, promptEst = isQQ ? 10000 : 4000;
 
   try {
     const d = isQQ ? dialogueQQ({ preSlim: arm === 'pre-slim', turns: TURNS }) : dialogue();
@@ -527,14 +643,29 @@ async function runOne({ model, arm, cycle, upstreamUrl, authHeader, budget }) {
       const body = { model, messages: msgs, max_tokens: MAXTOK, usage: { include: true } };
       if (EFFORT) body.reasoning = { effort: EFFORT };
       if (lockedProv) body.provider = { order: [lockedProv], allow_fallbacks: false };
+      applyNoThinking(body); // kimi-k3 类默认开推理 → 按探明的 form 关掉
 
       const t0 = Date.now();
-      let res = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, { method: 'POST', headers, body: JSON.stringify(body) });
-      let j = await res.json();
-      if (!res.ok && EFFORT && /reasoning/i.test(JSON.stringify(j))) {
-        delete body.reasoning;
+      let res; let j; let content = ''; let emptyRetry = 0; let reasoningRetried = false;
+      for (;;) { // 每轮最多 1+2 次尝试; 空 content 绝不入历史
+        await rpmGate(); // 所有真实请求 (含重试) 过同一道 rpm 闸
         res = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, { method: 'POST', headers, body: JSON.stringify(body) });
-        j = await res.json();
+        j = await res.json().catch(() => ({}));
+        if (!res.ok && EFFORT && !reasoningRetried && /reasoning/i.test(JSON.stringify(j))) {
+          delete body.reasoning; reasoningRetried = true;
+          continue; // 重试 → 回到闸口再发
+        }
+        if (!res.ok) break;
+        content = String(j?.choices?.[0]?.message?.content ?? '');
+        if (content.trim() !== '') break;
+        emptyRetry++;
+        const uR = j?.usage || {};
+        const ptR = Number(uR.prompt_tokens ?? 0); const ctR = Number(uR.completion_tokens ?? 0);
+        if (BILL === 'token-table') cost += Number(uR.cost ?? 0); // 空转也是真花出去的钱,照记
+        tokensIn += ptR; tokensOut += ctR;
+        log.push({ turn: i, emptyContentRetry: emptyRetry, prompt: ptR, completion: ctR, reasoning: uR.completion_tokens_details?.reasoning_tokens ?? 0 });
+        if (emptyRetry > 2) break; // 1 正 + 2 试仍空 → 判 fail
+        await sleep(20000); // 退避 20s
       }
       const ms = Date.now() - t0;
 
@@ -543,6 +674,11 @@ async function runOne({ model, arm, cycle, upstreamUrl, authHeader, budget }) {
         log.push({ turn: i, http: res.status, err: String(j?.error?.message || '').slice(0, 200), ms });
         if (fail >= 2) { truncated = true; break; }
         continue;
+      }
+      if (content.trim() === '') { // 重试尽仍空: 本 run 判 fail, 收尾干净, 不留空 assistant 脏历史
+        failReason = 'empty-content'; truncated = true;
+        log.push({ turn: i, failReason, ms });
+        break;
       }
       const respProvider = String(j.provider || '');
       if (respProvider) providersSeen.add(respProvider);
@@ -555,7 +691,6 @@ async function runOne({ model, arm, cycle, upstreamUrl, authHeader, budget }) {
       tokensIn += pt; tokensOut += ct;
       cached += Number(u.prompt_tokens_details?.cached_tokens ?? 0);
       promptEst = pt + 500;
-      const content = j.choices?.[0]?.message?.content ?? '';
       if (String(e.text || '').includes('what is the TRACE_ID')) { correctness = content.includes(MAGIC); traceReply = content.slice(0, 120); }
       if (String(e.text || '').includes('what is the numeric quota_limit')) { quotaCorrectness = content.includes(QUOTA_MAGIC); quotaReply = content.slice(0, 120); }
       log.push({ turn: i, ms, provider: respProvider || 'unknown', cost: c, prompt: pt, completion: ct,
@@ -590,6 +725,8 @@ async function runOne({ model, arm, cycle, upstreamUrl, authHeader, budget }) {
       noCacheCost: judge.pr ? noCacheCost : null,
       balance: { before: bal0, after: bal1, before_usd: cnyToUsd(bal0), after_usd: cnyToUsd(bal1), error: balErr },
       tokensIn, tokensOut, cached, fail, correctness, quotaCorrectness, traceReply, quotaReply, truncated, turns: log.length, log,
+      fail_reason: failReason, no_thinking: NO_THINKING || null, rpm: RPM || null,
+      plan_runs_per_arm: PLAN ? runsFor(model) : null,
     };
   } finally {
     await new Promise(r => server.close(r));
@@ -660,11 +797,21 @@ function preflightCostCheck() {
     const billCell = r.worstOne == null ? `${r.priceSource.padEnd(14)}($ cap n/a)` : `worst=$${r.worstOne.toFixed(4)}/run  cached_est=$${r.expOne.toFixed(4)}/run`;
     console.log(`  ${r.model.padEnd(30)} ${r.arm.padEnd(10)} prov=${r.lock.padEnd(8)} reqs=${String(r.reqs).padEnd(3)} in~${String(r.inTok).padEnd(8)} ${billCell}  judge-price=${r.judge}${r.canonical && r.canonical !== r.model ? `(${r.canonical})` : ''}`);
   }
-  console.log(`  TOTAL (${CYCLES} cycle): worst=$${worstTotal.toFixed(4)}  cached_est=$${expectedTotal.toFixed(4)}  cap=$${CAP_TOTAL}`);
-  if (BILL !== 'token-table') console.log(`  cap note: billing=${BILL}${judgeUnknown ? ' + judge-price=unknown models' : ''} — dollar cap cannot gate this vendor; --turns/--cycles are the budget`);
-  if (worstTotal > CAP_TOTAL) {
-    console.error(`REFUSED: preflight worst-case cost $${worstTotal.toFixed(4)} exceeds --cap $${CAP_TOTAL}. Reduce --turns/--models/--cycles or raise --cap.`);
+  const sched = PLAN
+    ? `${CYCLES} cycle sample, plan=[${[...new Set(MODELS.map((m) => runsFor(m)))].sort((a, b) => b - a).join('/')} runs/arm]`
+    : `${CYCLES} cycle`;
+  console.log(`  TOTAL (${sched}): worst=$${worstTotal.toFixed(4)}  cached_est=$${expectedTotal.toFixed(4)}  cap=$${CAP_TOTAL}${PLAN ? `  plan_sum=$${planFileSum().toFixed(4)} this_schedule=$${plannedUsd().toFixed(4)}` : ''}`);
+  if (BILL !== 'token-table') console.log(`  cap note: billing=${BILL}${judgeUnknown ? ' + judge-price=unknown models' : ''} -- dollar cap cannot gate this vendor; --turns/--cycles are the budget`);
+  // plan 模式的预算闸门用 plan 自己的实测口径: Σ costN12USD*(runs/runsPerArm) —— 与 doctor 检查、README 预算表同一算法。
+  // 表里的 worst/cached_est 仍按 --cycles 抽样(只是提示,不判死): 0 命中 + 满 maxtok 的理论最坏值必然远大于按实测定额的预算。
+  const gate = PLAN ? plannedUsd() : worstTotal;
+  const gateName = PLAN ? 'plan sum ΣcostN12*(runs/runsPerArm)' : 'worst-case';
+  if (gate > CAP_TOTAL) {
+    console.error(`REFUSED: preflight ${gateName} = $${gate.toFixed(4)} exceeds cap $${CAP_TOTAL}${PLAN ? ' (plan.budgetUSD + plan.autoTopUpUSD, override with --cap)' : ''}. Reduce --turns/--models/--cycles or raise --cap.`);
     process.exit(2);
+  }
+  if (PLAN && worstTotal > CAP_TOTAL) {
+    console.log(`note: sample worst-case $${worstTotal.toFixed(4)} > cap $${CAP_TOTAL.toFixed(4)} -- the plan gate uses the measured costN12 quota (planned spend); runtime hard stops: cumulative --cap $${CAP_TOTAL} + per-run --modelcap $${CAP_PER_MODEL}`);
   }
 }
 
@@ -685,8 +832,127 @@ if (DRY) {
   const capEst = BILL === 'token-table'
     ? `$${pf.worstTotal.toFixed(4)} worst / $${pf.expectedTotal.toFixed(4)} est (cap $${CAP_TOTAL})`
     : BILL === 'balance-delta' ? `余额差原值CNY÷USD_CNY折美元报告($${USD_CNY}/¥), 预估dollar cap不gate实账(判决仍按公共价目)`
-    : 'credits-unknown,账单恒 null,美元 cap 不适用(判决仍按公共价目)';
-  console.log(`dry-run vendor=${VENDOR} baseURL=${v.baseURL} key=${v.keyFile} ${keyInfo} bill=${BILL} report-currency=USD raw-bill-currency=${v.currency ?? 'n/a'} fx=${BILL === 'credits-unknown' ? 'null(not-used)' : FX_INPUT} models=${MODELS.join(',')} judge-price[${judgeCols}] dialogue=${DIALOGUE}${DIALOGUE === 'qq' ? ` turns=${TURNS}` : ''} arms=${SELECTED_ARMS.join(',')} cycles=${CYCLES} runs=${pf.rows.length} 预估上限=${capEst} requests_sent=0`);
+      : BILL === 'credits-unknown' ? ' (credits-unknown: bill is always null, USD cap not applicable; judge pricing unchanged)' : '';
+  console.log(`dry-run vendor=${VENDOR} baseURL=${v.baseURL} key=${v.keyFile} ${keyInfo} bill=${BILL} report-currency=USD raw-bill-currency=${v.currency ?? 'n/a'} fx=${BILL === 'credits-unknown' ? 'null(not-used)' : FX_INPUT} rpm=${RPM || 'off'} interval=${RPM_INTERVAL || 0}ms no-thinking=${NO_THINKING || 'off'} models=${MODELS.join(',')} judge-price[${judgeCols}] dialogue=${DIALOGUE}${DIALOGUE === 'qq' ? ` turns=${TURNS}` : ''} arms=${SELECTED_ARMS.join(',')} cycles=${CYCLES}${PLAN ? ` plan=${path.basename(PLAN.abs)} runs/arm=${[...new Set(MODELS.map((m) => runsFor(m)))].join(',')} output=${path.basename(resolveOutFile())}` : ` runs=${pf.rows.length} est-budget=${capEst} (legacy pre-plan 12-cycle sampling basis; NOT the release plan budget)`}`} requests_sent=0`);
+  if (PLAN) {
+    // plan + dry-run: 不发任何请求,但把排期写成 NDJSON(每行一个 run),供发布流程先验行数/臂数
+    const out = resolveOutFile();
+    const rev = gitHead();
+    const rows = [];
+    for (const model of MODELS) {
+      for (let i = 1; i <= runsFor(model); i++) {
+        for (const arm of (i % 2 ? SELECTED_ARMS : [...SELECTED_ARMS].reverse())) rows.push(dryRunRow(model, arm, i, rev));
+      }
+    }
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out, rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+    const nBase = rows.filter((r) => r.arm === 'baseline').length;
+    const skipped = [...PLAN_BY_ID.values()].filter((m) => Number(m.runs) === 0).length;
+    console.log(`dry-run plan=${PLAN.abs} runnable=${MODELS.length} skipped_runs0=${skipped}/${PLAN_BY_ID.size} ndjson=${rows.length} lines (baseline=${nBase} treatment=${rows.length - nBase}) -> ${out}`);
+    console.log(`dry-run planned spend=$${plannedUsd().toFixed(6)} USD = sum(costN12USD*runs/${PLAN.runsPerArm}) plan_file_sum=$${planFileSum().toFixed(6)} budget=$${PLAN.doc.budgetUSD}+auto-topup=$${PLAN.doc.autoTopUpUSD} requests_sent=0`);
+  }
+  process.exit(0);
+}
+
+// 输出路径: --output 最优先; --plan 时默认仓库根的 results/run.jsonl (NDJSON);
+// 其余模式保持 tests/benchmark/empirical/results/<vendor>-<UTC>.jsonl, 免得覆盖已归档的 real-/dump- 文件
+function resolveOutFile() {
+  if (OUTPUT_FLAG) return path.resolve(String(OUTPUT_FLAG).trim());
+  if (PLAN) return path.join(REPO_ROOT, 'results', 'run.jsonl');
+  const stamp = RUN_STAMP || new Date().toISOString().replace(/[:.]/g, '-');
+  return path.join(__dirname, 'results', `${MOCK ? 'mock' : VENDOR}-${stamp}.jsonl`);
+}
+
+// dry-run 行: 字段与实跑记录完全同构(analyze-real.mjs 可直接吃),金额恒 0 并标 dry_run=true;
+// est_bill_usd = plan 的 costN12USD/(2*runsPerArm),仅作排期参考,不进任何汇总。
+function dryRunRow(model, arm, cycle, rev) {
+  const entry = PLAN_BY_ID.get(model) || null;
+  const judge = judgePrice(model);
+  const profile = judgeProfile(model);
+  const perRun = entry && Number(entry.costN12USD) > 0 ? Number(entry.costN12USD) / (2 * PLAN.runsPerArm) : null;
+  const usd = (v) => (Number.isFinite(v) ? Math.round(v * 1e5) / 1e5 : null);
+  return {
+    dry_run: true,
+    model,
+    arm,
+    cycle,
+    nonce: `${arm}-c${cycle}-dryrun`,
+    vendor: entry?.vendor || VENDOR,
+    billing: BILL,
+    currency: 'USD',
+    fx: BILL === 'credits-unknown' ? null : USD_CNY,
+    rawBillCurrency: VENDORS[VENDOR].currency,
+    priceSource: 'dry-run-plan',
+    judgePrice: judge.judge,
+    judgeCanonical: judge.canonicalId,
+    profile: profile.name,
+    profileSource: profile.source,
+    lockedProvider: lockedProviderFor(model) || null,
+    provider: 'none',
+    providers: [],
+    providerDrifted: false,
+    gitRevStart: rev,
+    gitRevEnd: rev,
+    invalid: false,
+    cost: 0,
+    bill_usd: 0,
+    bill_cny: 0,
+    est_bill_usd: usd(perRun),
+    noCacheCost: null,
+    balance: { before: null, after: null, before_usd: null, after_usd: null, error: 'dry-run' },
+    tokensIn: 0,
+    tokensOut: 0,
+    cached: 0,
+    fail: 0,
+    correctness: null,
+    quotaCorrectness: null,
+    traceReply: '',
+    quotaReply: '',
+    truncated: false,
+    turns: 0,
+    log: [],
+    plan_runs_per_arm: runsFor(model),
+    fail_reason: null,
+    no_thinking: NO_THINKING || null,
+    rpm: RPM || null,
+  };
+}
+
+// ---- --probe-nothinking: 用最多 3 个极小请求依次试三种关推理参数, 探明哪种让 kimi-k3 出非空 content.
+// 每个都走 rpm 闸、跑前跑后各记一次余额(moonshot), 试探花费计入 ¥8 上限。找到第一个有效即停, 打印 --no-thinking 该填的值。
+if (PROBE_NOT) {
+  const pk = fs.readFileSync(VENDORS[VENDOR].keyFile, 'utf8').trim();
+  const pAuth = `Bearer ${pk}`;
+  const probeModel = flag('probe-model', MODELS[0] || 'kimi-k3');
+  const forms = NO_THINKING_FORMS;
+  let pBal0 = null, pBal1 = null;
+  if (BILL === 'balance-delta') { try { pBal0 = await fetchMoonshotBalance(pAuth); } catch (e) { console.log('probe balance-before ERR', String(e?.message || e).slice(0, 160)); } }
+  console.log(`probe-nothinking vendor=${VENDOR} model=${probeModel} max_tokens=32 rpm=${RPM || 'off'} balance-before=${pBal0 ?? 'n/a'}CNY/${pBal0 != null ? cnyToUsd(pBal0) : 'n/a'}USD requests_sent=0`);
+  const results = [];
+  let winner = null;
+  for (const form of forms) {
+    const body = { model: probeModel, messages: [{ role: 'user', content: 'Say the single word: hello' }], max_tokens: 32 };
+    if (form === 'enable_thinking') body.enable_thinking = false;
+    else if (form === 'thinking_disabled') body.thinking = { type: 'disabled' };
+    else if (form === 'reasoning_effort_none') body.reasoning_effort = 'none';
+    await rpmGate();
+    let note = '';
+    try {
+      const r = await fetch(`${VENDORS[VENDOR].baseURL}/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: pAuth }, body: JSON.stringify(body) });
+      const j = await r.json().catch(() => ({}));
+      const content = String(j?.choices?.[0]?.message?.content ?? '');
+      const reasoning = j?.usage?.completion_tokens_details?.reasoning_tokens ?? 0;
+      if (!r.ok) note = `HTTP${r.status} ${(j?.error?.message || '').slice(0, 140)}`;
+      else if (content.trim() !== '') { note = `EFFECTIVE outChars=${content.length} reasoning_tok=${reasoning}`; winner = form; }
+      else note = `empty-content (reasoning_tok=${reasoning})`;
+    } catch (e) { note = `ERR ${String(e?.message || e).slice(0, 140)}`; }
+    results.push(`${form}: ${note}`);
+    console.log(`  ${form} -> ${note}`);
+    if (winner) break; // 第一个有效即停, 不浪费余额
+  }
+  console.log(`probe balance-after = ${JSON.stringify(probeBill())} (delta from before = money actually spent this run; note: billing lags, this delta may understate the spend)`);
+  console.log(`probe-nothinking done balance-after=${pBal1 ?? 'n/a'}CNY/${pBal1 != null ? cnyToUsd(pBal1) : 'n/a'}USD delta=${(pBal0 != null && pBal1 != null) ? (Math.round((pBal0 - pBal1) * 1e6) / 1e6) : 'n/a'}CNY/${(pBal0 != null && pBal1 != null) ? cnyToUsd(pBal0 - pBal1) : 'n/a'}USD requests_sent=${results.length + (BILL === 'balance-delta' ? 2 : 0)} (注: 计费有延迟, 此 delta 可能低估)`);
+    console.log('USE: none-effective (all three forms returned empty/failed; change approach or find a model-specific parameter)');
   process.exit(0);
 }
 
@@ -709,11 +975,15 @@ if (MOCK) { mock = await startMockUpstream(); upstreamUrl = mock.url; } else ups
 const outDir = path.join(__dirname, 'results');
 fs.mkdirSync(outDir, { recursive: true });
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-const outFile = path.join(outDir, `${MOCK ? 'mock' : VENDOR}-${stamp}.jsonl`);
+RUN_STAMP = stamp;
+const outFile = resolveOutFile();
+if (PLAN || OUTPUT_FLAG) fs.writeFileSync(outFile, '', 'utf8'); // 显式目标 = 新一轮, NDJSON 从头写, 不往旧文件追加
+console.log(`output NDJSON: ${outFile}${PLAN ? ` (plan=${PLAN.abs}, ${MODELS.length} model(s), max ${MAX_RUNS} runs/arm)` : ''}`);
 
 outer:
-for (let cycle = 1; cycle <= CYCLES; cycle++) {
+for (let cycle = 1; cycle <= MAX_RUNS; cycle++) {
   for (const model of MODELS) {
+    if (PLAN && runsFor(model) < cycle) continue; // plan 说这个模型每臂只跑这么多次
     // alternate baseline/treatment order each cycle to kill ordering bias
     const arms = (cycle % 2 === 0 && SELECTED_ARMS.length >= 2 && SELECTED_ARMS[0] === 'baseline' && SELECTED_ARMS[1] === 'treatment')
       ? ['treatment', 'baseline', ...SELECTED_ARMS.slice(2)]
@@ -731,7 +1001,7 @@ for (let cycle = 1; cycle <= CYCLES; cycle++) {
       results.push(r);
       fs.appendFileSync(outFile, JSON.stringify(r) + '\n');
       const balTxt = r.balance && Number.isFinite(r.balance.after_usd) ? ` bal$${r.balance.before_usd}->${r.balance.after_usd}` : '';
-      console.log(`[c${cycle}] ${model.padEnd(30)} ${arm.padEnd(9)} vend=${VENDOR.padEnd(9)} rev=${r.gitRevStart.slice(0, 7)} prov=${r.provider.padEnd(10)}${driftTag} bill_usd=${fmtMoney(r.bill_usd)}${balTxt} nocache=${r.noCacheCost == null ? r.priceSource : '$' + r.noCacheCost.toFixed(5)} in=${r.tokensIn} out=${r.tokensOut} cached=${r.cached} trace=${r.correctness} quota=${r.quotaCorrectness} trunc=${r.truncated ? 'Y' : 'n'} total=$${total.toFixed(4)}`);
+      console.log(`[c${cycle}] ${model.padEnd(30)} ${arm.padEnd(9)} vend=${VENDOR.padEnd(9)} rev=${r.gitRevStart.slice(0, 7)} prov=${r.provider.padEnd(10)}${driftTag} bill_usd=${fmtMoney(r.bill_usd)}${balTxt} nocache=${r.noCacheCost == null ? r.priceSource : '$' + r.noCacheCost.toFixed(5)} in=${r.tokensIn} out=${r.tokensOut} cached=${r.cached} trace=${r.correctness} quota=${r.quotaCorrectness} trunc=${r.truncated ? 'Y' : 'n'}${r.fail_reason ? '/' + r.fail_reason : ''} total=$${total.toFixed(4)}`);
     }
   }
 }
@@ -794,6 +1064,11 @@ for (const [m, s] of Object.entries(sum)) {
   const trunc = [...(s.baseline || []), ...(s.treatment || []), ...(s['pre-slim'] || [])].filter(r => r.truncated);
   if (trunc.length) console.log(`  !! ${trunc.length} truncated run(s) excluded`);
 }
-console.log(`\nspent $${total.toFixed(4)} USD (fx=${FX_INPUT}, cap $${CAP_TOTAL})${totalCny ? `  raw-CNY-total ¥${totalCny.toFixed(4)} (留档,不进聚合)` : ''}  detail: ${outFile}`);
+  console.log(`  raw-CNY-total CNY ${totalCny.toFixed(4)} (recorded only, not aggregated)`);
 if (mock) console.log(`mock upstream got ${mock.stats.requests} reqs, max body=${mock.stats.maxInputBytes}B`);
+if (PLAN) {
+  const want = MODELS.reduce((a, m) => a + SELECTED_ARMS.length * runsFor(m), 0);
+  const skipped = [...PLAN_BY_ID.values()].filter((m) => Number(m.runs) === 0).length;
+    console.log(`planned=$${plannedUsd().toFixed(4)} (sum costN12*(runs/${PLAN.runsPerArm})) plan_file_sum=$${planFileSum().toFixed(4)} budget=$${PLAN.budgetUSD}+auto-topup=$${PLAN.autoTopUpUSD}`);
+}
 process.exit(0);

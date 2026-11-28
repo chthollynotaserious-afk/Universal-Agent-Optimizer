@@ -1,0 +1,240 @@
+{
+  "schemaVersion": 1,
+  "runsSemantics": "per-arm; one full A/B group = 2*runs",
+  "budgetUSD": 15.02,
+  "autoTopUpUSD": 2,
+  "runsPerArm": 12,
+  "models": [
+    {
+      "id": "anthropic/claude-haiku-5.5",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 0.1096086,
+      "reason": ""
+    },
+    {
+      "id": "anthropic/claude-opus-5.5",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 5.056608000000001,
+      "reason": ""
+    },
+    {
+      "id": "anthropic/claude-sonnet-5.5",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 2.429028,
+      "reason": ""
+    },
+    {
+      "id": "bytedance-seed/seed-2-1-turbo",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 0.38272599999999996,
+      "reason": ""
+    },
+    {
+      "id": "deepseek/deepseek-v4-pro",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 0.27119966912,
+      "reason": ""
+    },
+    {
+      "id": "deepseek/deepseek-v4.1-flash",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 0.05988542572800001,
+      "reason": ""
+    },
+    {
+      "id": "google/gemini-3.8-flash",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 0.44164440000000005,
+      "reason": ""
+    },
+    {
+      "id": "google/gemini-4-hydrogen",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 0.7413909,
+      "reason": ""
+    },
+    {
+      "id": "meta/muse-ember",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 0.044453472,
+      "reason": ""
+    },
+    {
+      "id": "meta/muse-wonder",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 1.8939887999999998,
+      "reason": ""
+    },
+    {
+      "id": "mistralai/mistral-small-2603",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 0.051225744000000004,
+      "reason": ""
+    },
+    {
+      "id": "moonshotai/kimi-k3",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 0.9564054240000001,
+      "reason": ""
+    },
+    {
+      "id": "openai/gpt-6-luna",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 0.025195355999999995,
+      "reason": ""
+    },
+    {
+      "id": "openai/gpt-6.1-sol",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 0.3785358,
+      "reason": ""
+    },
+    {
+      "id": "qwen/qwen4-max",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 0.54225468,
+      "reason": ""
+    },
+    {
+      "id": "tencent/hy4-flash",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 0.02613261,
+      "reason": ""
+    },
+    {
+      "id": "tencent/hy4-preview",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 0.4096002045,
+      "reason": ""
+    },
+    {
+      "id": "x-ai/grok-4.3",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 0.40040489999999995,
+      "reason": ""
+    },
+    {
+      "id": "x-ai/grok-4.7",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 0.8220360000000001,
+      "reason": ""
+    },
+    {
+      "id": "xiaomi/mimo-v2.6-flash",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 0.044334816,
+      "reason": ""
+    },
+    {
+      "id": "xiaomi/mimo-v2.6-pro-ultraspeed",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 1.054597176,
+      "reason": ""
+    },
+    {
+      "id": "z-ai/glm-5.3",
+      "vendor": "openrouter",
+      "runs": 12,
+      "costN12USD": 0.23994925139999998,
+      "reason": ""
+    },
+    {
+      "id": "amazon/nova-premier-v1",
+      "vendor": "openrouter",
+      "runs": 0,
+      "costN12USD": null,
+      "reason": "no-data: qualifying records base=0/uao=0 (<2 per arm); raw rows seen=2"
+    },
+    {
+      "id": "anthropic/claude-fable-5.2",
+      "vendor": "openrouter",
+      "runs": 0,
+      "costN12USD": null,
+      "reason": "no-data: qualifying records base=1/uao=1 (<2 per arm); raw rows seen=2"
+    },
+    {
+      "id": "baidu/ernie-light-dt-1.0-intl",
+      "vendor": "openrouter",
+      "runs": 0,
+      "costN12USD": null,
+      "reason": "no-data: qualifying records base=1/uao=1 (<2 per arm); raw rows seen=2"
+    },
+    {
+      "id": "cohere/command-a-plus",
+      "vendor": "openrouter",
+      "runs": 0,
+      "costN12USD": null,
+      "reason": "no-data: qualifying records base=1/uao=0 (<2 per arm); raw rows seen=2"
+    },
+    {
+      "id": "google/gemini-4-neon",
+      "vendor": "openrouter",
+      "runs": 0,
+      "costN12USD": null,
+      "reason": "no-data: qualifying records base=1/uao=1 (<2 per arm); raw rows seen=2"
+    },
+    {
+      "id": "kimi-k3",
+      "vendor": "moonshot",
+      "runs": 0,
+      "costN12USD": null,
+      "reason": "no-budget-record: 5 run-row(s) in real-*.jsonl (real-moonshot-kimi-k3-1643.jsonl) as vendor=moonshot, billed by balance delta rather than the OpenRouter price table, and it has no cost_n12 entry in budget-n12.json — its spend cannot be budgeted by this plan"
+    },
+    {
+      "id": "meta-llama/llama-4-maverick",
+      "vendor": "openrouter",
+      "runs": 0,
+      "costN12USD": null,
+      "reason": "no-data: qualifying records base=1/uao=1 (<2 per arm); raw rows seen=2"
+    },
+    {
+      "id": "minimax/minimax-m2.7",
+      "vendor": "openrouter",
+      "runs": 0,
+      "costN12USD": null,
+      "reason": "no-data: qualifying records base=3/uao=0 (<2 per arm); raw rows seen=6"
+    },
+    {
+      "id": "nvidia/nemotron-3-ultra-550b-a55b",
+      "vendor": "openrouter",
+      "runs": 0,
+      "costN12USD": null,
+      "reason": "no-data: qualifying records base=1/uao=1 (<2 per arm); raw rows seen=2"
+    },
+    {
+      "id": "openai/gpt-6.2-astra",
+      "vendor": "openrouter",
+      "runs": 0,
+      "costN12USD": null,
+      "reason": "no-data: qualifying records base=1/uao=1 (<2 per arm); raw rows seen=2"
+    },
+    {
+      "id": "stepfun/step-5-preview",
+      "vendor": "openrouter",
+      "runs": 0,
+      "costN12USD": null,
+      "reason": "no-data: qualifying records base=1/uao=1 (<2 per arm); raw rows seen=2"
+    }
+  ]
+}

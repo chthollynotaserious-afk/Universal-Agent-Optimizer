@@ -25,6 +25,58 @@ import { t } from './i18n.js';
 import { CLIENT_TYPES, buildClientConfig, isValidClient } from './client-config.js';
 
 const VALID_MODES = new Set(['dsh', 'proxy', 'library']);
+const PLAN_TEMPLATE_REL = path.join('benchmark', 'plan.full.json');
+
+// 发布版基准计划模板: runs/costN12USD 一律留空由用户按自己的账单填, 免得拿别人的预算当自己的。
+export function buildPlanTemplate() {
+  return {
+    schemaVersion: 1,
+    runsSemantics: 'per-arm; one full A/B group = 2*runs',
+    budgetUSD: 0,
+    autoTopUpUSD: 0,
+    runsPerArm: 12,
+    models: [
+      {
+        id: 'vendor/model',
+        vendor: 'openrouter',
+        runs: 0,
+        costN12USD: null,
+        reason: 'template entry: fill costN12USD from your own billing records (n=12 per arm), then set runs to 12 (or keep 0 with a reason)',
+      },
+    ],
+  };
+}
+
+// 只补缺, 绝不覆盖: 已存在的 plan 原样留着(顺便报一下它是否自洽)。
+export function ensureBenchmarkPlanTemplate({ flags = {}, io = { stdout() {}, stderr() {} }, lang = 'en', dryRun = false } = {}) {
+  const target = path.resolve(
+    typeof flags.plan === 'string' && flags.plan.trim() ? flags.plan.trim() : path.resolve(process.cwd(), PLAN_TEMPLATE_REL),
+  );
+  if (fs.existsSync(target)) {
+    io.stdout(
+      t(
+        lang,
+        `Benchmark plan already exists, left untouched: ${target}`,
+        `基准计划已存在，保持原样不动：${target}`,
+      ),
+    );
+    return { path: target, created: false };
+  }
+  if (dryRun) {
+    io.stdout(t(lang, `[dry-run] Would create benchmark plan template: ${target}`, `[dry-run] 将生成基准计划模板：${target}`));
+    return { path: target, created: false, dryRun: true };
+  }
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, `${JSON.stringify(buildPlanTemplate(), null, 2)}\n`, 'utf8');
+  io.stdout(
+    t(
+      lang,
+      `Benchmark plan template created: ${target}\nFill runs/costN12USD per model, then: uao plan check --plan "${target}"`,
+      `已生成基准计划模板：${target}\n填好每个模型的 runs/costN12USD 后执行：uao plan check --plan "${target}"`,
+    ),
+  );
+  return { path: target, created: true };
+}
 const DEFAULT_PROVIDER_UPSTREAMS = {
   openai: 'https://api.openai.com',
   anthropic: 'https://api.anthropic.com',
@@ -100,6 +152,9 @@ export async function runSetup(flags = {}, io = { stdout: console.log, stderr: c
         mode = envInfo.dsh.found ? 'dsh' : 'proxy';
       }
     }
+
+    // 三种模式都要有基准计划模板: 缺就补一个, 已存在绝不覆盖(用户的预算账本不能被安装流程改写)。
+    const planTemplate = ensureBenchmarkPlanTemplate({ flags, io, lang, dryRun });
 
     if (!VALID_MODES.has(mode)) {
       const errMsg = t(lang, `setup: invalid --mode "${mode}". Expected dsh, proxy, or library.`, `setup：无效的 --mode "${mode}"，应为 dsh、proxy 或 library。`);

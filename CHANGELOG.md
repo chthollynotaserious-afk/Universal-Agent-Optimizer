@@ -4,6 +4,23 @@
 
 All notable changes to **Universal Agent Optimizer** (formerly `agent-token-optimizer (v1)`) are documented in this file.
 
+## [Unreleased] - 2026-11-28 (releasable benchmark)
+
+### Added
+- **`benchmark/plan.full.json`**: release benchmark plan (`schemaVersion: 1`, `budgetUSD: 15.02`, `autoTopUpUSD: 2`, `runsPerArm: 12`). 22 models carry `runs: 12` with `costN12USD` copied verbatim from the ledger recomputation; the remaining entries carry `runs: 0` plus a non-empty `reason`, so the excluded set is data-derived (`union(model)` of `real-*.jsonl` minus the recorded 22) instead of remembered.
+- **Plan-driven harness**: `real-ab.mjs --plan <path>` overrides `--cycles`/`--n` per model (entries with `runs: 0` are skipped), writes **NDJSON** (one line per arm-run) to `results/run.jsonl` by default, overridable with `--output`. Existing flags (`--vendor`, `--rpm`, `--usd-cny`, `--no-thinking`, `--dry-run`, …) keep working; `--dry-run --plan` emits the full schedule with `requests_sent=0`.
+- **CLI**: `uao run --plan [<path>] [harness flags…]` (thin passthrough to the harness) and `uao plan check --plan <path>` (no new runtime dependencies).
+- **`uao doctor` plan checks**: `plan.file`, `plan.schema`, `plan.runs` (`runs` must be `runsPerArm` or `0`), `plan.cost` (priced rows required before spending, reasons required for `runs: 0`), `plan.budget` (`Σ costN12USD × runs/runsPerArm ≤ budgetUSD + autoTopUpUSD`).
+- **`uao setup` plan template**: creates `benchmark/plan.full.json` if missing and never overwrites an existing plan; respects `--dry-run` and `--plan <path>`.
+- **`tests/acceptance/*.test.mjs` + `npm run accept`**: criteria A–G (plan shape and recorded/excluded split, budget sum `16.38 ± 0.01` and `≤ 17.02`, 528-line NDJSON schedule split 264/264, `(n−1)·p` interpolated quantiles, `mean ± 1.96·sd/√n` CI with `n−1` denominator, README exclusion table vs plan compared in both directions, and a zero-network `uao run --plan --dry-run` guard).
+- **Docs**: `docs/BENCHMARK.md` §6–§8 (NDJSON field reference, median/IQR/95 % CI recipes with worked examples, `_truth22.js` as the single recomputation source); `tests/benchmark/empirical/_truth22.js`; README “Why this exists” positioning section and the excluded-model table in both languages.
+
+### Notes
+- License was already MIT (`LICENSE`, unchanged); this entry records the releasable-plan work only.
+- Known spec deviation (counts): the written spec expects 34 plan models / 12 excluded. The `real-*.jsonl` union on disk is 33 ids (the 32 models in `budget-n12.json` plus the bare `kimi-k3` rows billed through the Moonshot balance API), so the plan carries 33 entries / 11 excluded. No id was invented to reach 34 — the spec also requires ids to come from the data, and the data says 33.
+- Known spec deviation (file name): the spec asks for a new `docs/benchmark.md`. The repository already ships `docs/BENCHMARK.md` (+ `docs/BENCHMARK.zh-CN.md`), and on case-insensitive filesystems (Windows/APFS-default) `benchmark.md` and `BENCHMARK.md` are the same file — publishing both would produce a checkout that corrupts itself on Linux vs. Windows. The §6–§8 content therefore went into the existing `docs/BENCHMARK.md` instead of creating a case-duplicate.
+- The plan budget gate uses `Σ costN12USD × runs/runsPerArm` (measured dollars), not the theoretical worst case (zero cache hits + full `max_tokens`), which is inherently larger than any budget sized on measured spend; worst-case is still printed for reference and per-run `--modelcap` remains a hard stop.
+
 ## [2.0.0-alpha.2] - 2026-11-14 (`feature/p2-5-cli-types-sdk`)
 
 ### Added

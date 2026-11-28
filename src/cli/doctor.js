@@ -34,6 +34,106 @@ function checkNodeSupported(versionStr = process.version) {
   return Number.isFinite(major) && major >= 20;
 }
 
+// ---------------------------------------------------------------------------
+// benchmark/plan.full.json — 发布版预算账本的四项自检(供 doctor 与 `uao plan check` 共用)
+//   runs 只允许 plan.runsPerArm(默认 12) 或 0; runs>0 必须有正的 costN12USD;
+//   runs=0 必须写明 reason; Σ costN12USD*(runs/runsPerArm) 必须 ≤ budgetUSD + autoTopUpUSD。
+// ---------------------------------------------------------------------------
+export const PLAN_DEFAULT_REL_PATH = 'benchmark/plan.full.json';
+
+export function resolvePlanPath(flags = {}, repoRoot = path.resolve(import.meta.dirname, '..', '..')) {
+  const raw = typeof flags.plan === 'string' ? flags.plan.trim() : '';
+  if (raw) return path.resolve(raw);
+  const bundled = path.join(repoRoot, PLAN_DEFAULT_REL_PATH);
+  if (fs.existsSync(bundled)) return bundled;
+  return path.resolve(process.cwd(), PLAN_DEFAULT_REL_PATH);
+}
+
+export function planRunsPerArm(doc) {
+  const n = Number(doc?.runsPerArm);
+  return Number.isInteger(n) && n > 0 ? n : 12;
+}
+
+export function planSumUsd(doc) {
+  const perArm = planRunsPerArm(doc);
+  return (Array.isArray(doc?.models) ? doc.models : [])
+    .reduce((a, m) => a + (Number(m?.costN12USD) || 0) * ((Number(m?.runs) || 0) / perArm), 0);
+}
+
+export function validatePlanDocument(doc) {
+  const problems = [];
+  const push = (code, message, id = null) => problems.push({ code, message, id });
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+    return { ok: false, code: 'PLAN_UNPARSEABLE', problems: [{ code: 'PLAN_UNPARSEABLE', message: 'plan is not a JSON object', id: null }], stats: null };
+  }
+  if (doc.schemaVersion !== 1) push('PLAN_SCHEMA', `schemaVersion must be 1 (got ${JSON.stringify(doc.schemaVersion)})`);
+  if (!Array.isArray(doc.models) || doc.models.length === 0) push('PLAN_SCHEMA', 'models[] must be a non-empty array');
+
+  const perArm = planRunsPerArm(doc);
+  const budget = Number(doc.budgetUSD);
+  const topup = Number(doc.autoTopUpUSD);
+  if (!Number.isFinite(budget) || budget <= 0) push('PLAN_BUDGET_FIELDS', `budgetUSD must be a positive number (got ${JSON.stringify(doc.budgetUSD)})`);
+  if (!Number.isFinite(topup) || topup < 0) push('PLAN_BUDGET_FIELDS', `autoTopUpUSD must be a non-negative number (got ${JSON.stringify(doc.autoTopUpUSD)})`);
+
+  const ids = new Set();
+  let runnable = 0;
+  let excluded = 0;
+  for (const [i, m] of (Array.isArray(doc.models) ? doc.models : []).entries()) {
+    const id = typeof m?.id === 'string' && m.id.trim() ? m.id.trim() : null;
+    if (!id) { push('PLAN_SCHEMA', `models[${i}] has no id`); continue; }
+    if (ids.has(id)) push('PLAN_DUPLICATE_ID', `${id} appears more than once in models[]`, id);
+    ids.add(id);
+    const runs = Number(m.runs);
+    if (!Number.isInteger(runs) || (runs !== 0 && runs !== perArm)) {
+      push('PLAN_RUNS_VALUE', `${id} runs=${JSON.stringify(m.runs)} must be ${perArm} or 0`, id);
+    }
+    if (runs > 0) {
+      runnable += 1;
+      if (!(Number(m.costN12USD) > 0)) push('PLAN_COST_MISSING', `${id} runs>0 requires a positive costN12USD (got ${JSON.stringify(m.costN12USD)})`, id);
+    } else if (runs === 0) {
+      excluded += 1;
+      if (!String(m.reason ?? '').trim()) push('PLAN_REASON_MISSING', `${id} runs=0 requires a non-empty reason`, id);
+    }
+  }
+  const sum = planSumUsd(doc);
+  const cap = (Number.isFinite(budget) ? budget : 0) + (Number.isFinite(topup) ? topup : 0);
+  if (Number.isFinite(budget) && Number.isFinite(topup) && sum > cap + 1e-9) {
+    push('PLAN_BUDGET_OVER', `ΣcostN12USD*(runs/${perArm}) = ${sum.toFixed(6)} USD exceeds budgetUSD+autoTopUpUSD = ${cap.toFixed(6)} USD`);
+  }
+  const code = problems[0]?.code || 'OK';
+  return {
+    ok: problems.length === 0,
+    code,
+    problems,
+    stats: {
+      path: null,
+      models: (Array.isArray(doc.models) ? doc.models : []).length,
+      runnable,
+      excluded,
+      runsPerArm: perArm,
+      expectedNdjsonLines: [...(Array.isArray(doc.models) ? doc.models : [])].reduce((a, m) => a + 2 * (Number(m?.runs) || 0), 0),
+      sumCostN12Usd: Math.round(sum * 1e6) / 1e6,
+      budgetUsd: Number.isFinite(budget) ? budget : null,
+      autoTopUpUsd: Number.isFinite(topup) ? topup : null,
+      capUsd: Number.isFinite(cap) ? cap : null,
+    },
+  };
+}
+
+export function validatePlanFile(planPath) {
+  const abs = path.resolve(planPath);
+  if (!fs.existsSync(abs)) {
+    return { ok: false, code: 'PLAN_MISSING', problems: [{ code: 'PLAN_MISSING', message: `plan file not found: ${abs}`, id: null }], stats: null, path: abs };
+  }
+  const read = readJsonSafe(abs);
+  if (!read.ok) {
+    return { ok: false, code: 'PLAN_UNPARSEABLE', problems: [{ code: 'PLAN_UNPARSEABLE', message: `plan file is not valid JSON: ${read.error}`, id: null }], stats: null, path: abs };
+  }
+  const res = validatePlanDocument(read.data);
+  if (res.stats) res.stats.path = abs;
+  return { ...res, path: abs, document: read.data };
+}
+
 export async function runDoctor(flags = {}, io = { stdout: console.log, stderr: console.error }, lang = 'en') {
   const checks = [];
   const repoRoot = path.resolve(import.meta.dirname, '../..');
@@ -261,6 +361,38 @@ export async function runDoctor(flags = {}, io = { stdout: console.log, stderr: 
         ? t(lang, `${setNames.join(', ')} points at the proxy (${host}:${port}).`, `${setNames.join('、')} 已指向代理（${host}:${port}）。`)
         : t(lang, 'No ANTHROPIC_BASE_URL / OPENAI_BASE_URL override in this shell.', '当前 shell 未设置 ANTHROPIC_BASE_URL / OPENAI_BASE_URL。'),
   });
+
+  // 7. Benchmark plan (release budget ledger) — benchmark/plan.full.json
+  const planPath = resolvePlanPath(flags, repoRoot);
+  const planRes = validatePlanFile(planPath);
+  const planStats = planRes.stats || null;
+  const problemsOf = (prefixes) => planRes.problems.filter((p) => prefixes.some((x) => String(p.code).startsWith(x)));
+  const fmtPlanProblems = (list) => list.slice(0, 3).map((p) => `${p.code}${p.id ? ` [${p.id}]` : ''}: ${p.message}`).join(' | ')
+    + (list.length > 3 ? ` | +${list.length - 3} more` : '');
+  const planPush = (id, list, okMessage) => {
+    checks.push({
+      id,
+      status: list.length ? 'warn' : 'pass',
+      code: list.length ? list[0].code : 'OK',
+      details: { plan: planPath, problems: list },
+      message: list.length ? fmtPlanProblems(list) : okMessage,
+    });
+  };
+  if (planRes.code === 'PLAN_MISSING') {
+    checks.push({
+      id: 'plan.file',
+      status: 'warn',
+      code: 'PLAN_MISSING',
+      details: { plan: planPath },
+      message: t(lang, `No benchmark plan at ${planPath}; run "uao setup" to get a template, then fill in runs/costN12USD.`, `未找到基准计划 ${planPath}；先跑 "uao setup" 生成模板，再填入 runs/costN12USD。`),
+    });
+  } else {
+    planPush('plan.file', problemsOf(['PLAN_MISSING', 'PLAN_UNPARSEABLE']), t(lang, `Benchmark plan readable: ${planPath}`, `基准计划可读：${planPath}`));
+    planPush('plan.schema', problemsOf(['PLAN_SCHEMA', 'PLAN_BUDGET_FIELDS', 'PLAN_DUPLICATE_ID']), t(lang, `schemaVersion=1, ${planStats?.models ?? 0} model entries`, `schemaVersion=1，共 ${planStats?.models ?? 0} 个模型条目`));
+    planPush('plan.runs', problemsOf(['PLAN_RUNS_VALUE']), t(lang, `runs are ${planStats?.runsPerArm ?? 12} or 0 (per arm)`, `runs 只允许 ${planStats?.runsPerArm ?? 12} 或 0（每臂）`));
+    planPush('plan.cost', problemsOf(['PLAN_COST_MISSING', 'PLAN_REASON_MISSING']), t(lang, `${planStats?.runnable ?? 0} runnable entries priced, ${planStats?.excluded ?? 0} excluded with a reason`, `${planStats?.runnable ?? 0} 个可跑条目有报价，${planStats?.excluded ?? 0} 个排除项有理由`));
+    planPush('plan.budget', problemsOf(['PLAN_BUDGET_OVER']), t(lang, `ΣcostN12USD*(runs/${planStats?.runsPerArm ?? 12}) = $${planStats?.sumCostN12Usd?.toFixed(4)} within budget $${planStats?.budgetUsd} + auto-top-up $${planStats?.autoTopUpUsd}`, `ΣcostN12USD*(runs/${planStats?.runsPerArm ?? 12}) = $${planStats?.sumCostN12Usd?.toFixed(4)}，不超过预算 $${planStats?.budgetUsd} + 自动充值 $${planStats?.autoTopUpUsd}`));
+  }
 
   // Overall status
   let overallStatus = 'not_installed';

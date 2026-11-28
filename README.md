@@ -96,6 +96,27 @@ Fatal trap when choosing a strategy: on OpenRouter one model id can expose sever
 
 UAO therefore resolves prices per `(model, provider)` and, when the provider is unknown, assumes the **most cache-friendly** sheet. Guessing wrong towards "compress" costs an order of magnitude more than guessing wrong towards "keep the cache".
 
+## Why this exists
+
+Gateways and SDKs — LiteLLM, the official OpenAI / Anthropic / DeepSeek clients, vLLM- and SGLang-facing
+proxies — expose caching as a **whole-prompt** property: the provider either finds a matching prefix and
+bills it as a cache read, or it does not. None of them can answer the question a long-running agent
+actually needs answered, which is *"is this one tool result worth keeping byte-identical?"*
+
+UAO moves that decision into the judgment layer and answers it with the **price ratio** of the sheet that
+is serving the request right now: the cache discount (`miss ÷ hit`) compared against the output price
+(`miss ÷ out`). When the discount dominates, prefix protection wins and the record is kept verbatim; when
+output dominates, compressing the tail is cheaper than paying to regenerate it. The same code therefore
+protects a prefix on one model and shrinks it on another — which is precisely why the rule cannot be a
+fixed policy inside a gateway that only ever sees opaque strings.
+
+This is an **interim patch, not a replacement** for provider caching. UAO never creates a cache and never
+bills cheaper than the provider's own sheet; it only avoids destroying a prefix the provider was already
+willing to discount. The durable home for this decision is upstream — an API that accepts per-segment
+protection hints — and the day a provider ships one, this layer collapses into a hint producer. Until
+then, the decision needs something that sees both the message list and the price table, which is what
+[`src/core/cache-economics.js`](./src/core/cache-economics.js) and the tool-output retention store are.
+
 ## Limitations (honest boundaries)
 
 - Works **only on `role:"tool"` outputs.** `role:"user"` messages are never touched.
@@ -208,6 +229,13 @@ node bin/uao.js proxy --upstream https://api.openai.com --port 8787 --provider o
 
 # Run the 10-scenario zero-cost simulated benchmark
 node bin/uao.js benchmark
+
+# Check the release benchmark plan (runs / costN12USD / budget sum) before spending anything
+node bin/uao.js plan check
+
+# Real-billing A/B run driven by that plan; --dry-run sends zero requests and writes the NDJSON schedule
+node bin/uao.js run --plan --dry-run
+node bin/uao.js run --plan benchmark/plan.full.json --output ./results/run.jsonl
 
 # Inspect a JSONL token ledger file
 node bin/uao.js inspect-ledger ./data/ledger.jsonl
@@ -384,6 +412,28 @@ Scenario: 12-turn coding agent, 3KB static system prompt, three 3.9KB `role:'too
 Reproduce: `node tests/benchmark/empirical/real-ab.mjs --mock --cycles 1` (zero cost, plumbing only).
 Full report: [`tests/benchmark/empirical/REPORT-2026-11-28.md`](./tests/benchmark/empirical/REPORT-2026-11-28.md).
 
+### Excluded models: `runs: 0` in `benchmark/plan.full.json`
+
+The release plan runs 22 models, 12 runs per arm: \$16.3812 USD, inside the $15.02 balance + $2.00 auto top-up. The **11** ids below stay **in the file** with `runs: 0` and a reason, because every one of them already appears in `real-*.jsonl` — the gap is measured, not imagined. (`real-*.jsonl` contains 33 distinct model ids: 22 with a budget record plus these 11; the plan deliberately lists the intersection of data, never a round number filled in from memory.) `uao plan check` refuses a `runs: 0` entry without a reason, and `npm run accept` diffs this table against the plan in both directions, so the count cannot quietly drift.
+
+<!-- uao:plan-exclusions:start -->
+| Model | Why it is not in the 22 (`reason`, verbatim from `benchmark/plan.full.json`) |
+| --- | --- |
+| `amazon/nova-premier-v1` | no-data: qualifying records base=0/uao=0 (<2 per arm); raw rows seen=2 |
+| `anthropic/claude-fable-5.2` | no-data: qualifying records base=1/uao=1 (<2 per arm); raw rows seen=2 |
+| `baidu/ernie-light-dt-1.0-intl` | no-data: qualifying records base=1/uao=1 (<2 per arm); raw rows seen=2 |
+| `cohere/command-a-plus` | no-data: qualifying records base=1/uao=0 (<2 per arm); raw rows seen=2 |
+| `google/gemini-4-neon` | no-data: qualifying records base=1/uao=1 (<2 per arm); raw rows seen=2 |
+| `kimi-k3` | no-budget-record: 5 run-row(s) in real-*.jsonl (real-moonshot-kimi-k3-1643.jsonl) as vendor=moonshot, billed by balance delta rather than the OpenRouter price table, and it has no cost_n12 entry in budget-n12.json — its spend cannot be budgeted by this plan |
+| `meta-llama/llama-4-maverick` | no-data: qualifying records base=1/uao=1 (<2 per arm); raw rows seen=2 |
+| `minimax/minimax-m2.7` | no-data: qualifying records base=3/uao=0 (<2 per arm); raw rows seen=6 |
+| `nvidia/nemotron-3-ultra-550b-a55b` | no-data: qualifying records base=1/uao=1 (<2 per arm); raw rows seen=2 |
+| `openai/gpt-6.2-astra` | no-data: qualifying records base=1/uao=1 (<2 per arm); raw rows seen=2 |
+| `stepfun/step-5-preview` | no-data: qualifying records base=1/uao=1 (<2 per arm); raw rows seen=2 |
+<!-- uao:plan-exclusions:end -->
+
+
+
 ---
 
 ## Development & Testing
@@ -401,7 +451,18 @@ npm run test:regression
 
 # Run the 10-scenario zero-cost simulated benchmark
 npm run benchmark
+
+# Validate the release plan and the zero-request dry-run schedule (no API calls)
+npm run plan:check
+npm run plan:dry-run
+
+# Acceptance suite A–G: plan shape, budget sum, NDJSON schedule, quantile / CI math
+npm run accept
 ```
+
+`npm run accept` is the release gate: it reads `benchmark/plan.full.json` as the single source of truth,
+re-derives `Σ costN12USD × runs/12`, and proves `uao run --plan --dry-run` emits 528 NDJSON lines
+(264 baseline / 264 treatment) without touching the network.
 
 ---
 

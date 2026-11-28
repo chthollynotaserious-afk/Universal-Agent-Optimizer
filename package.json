@@ -40,6 +40,7 @@
   },
   "files": [
     "bin",
+    "benchmark",
     "src",
     "types",
     "python",
@@ -65,6 +66,9 @@
     "benchmark": "node tests/benchmark/run-benchmark.mjs",
     "benchmark:mock": "node tests/benchmark/empirical/real-ab.mjs --mock --cycles 1",
     "benchmark:real": "node tests/benchmark/empirical/real-ab.mjs --cycles 2",
+    "plan:check": "node bin/uao.js plan check",
+    "plan:dry-run": "node bin/uao.js run --plan --dry-run",
+    "accept": "node --test tests/acceptance/*.test.mjs",
     "cli": "node bin/uao.js"
   },
   "keywords": [
