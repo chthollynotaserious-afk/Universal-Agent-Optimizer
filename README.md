@@ -237,6 +237,44 @@ docs/                                # Research, audit, architecture, benchmark,
 
 ---
 
+## Real-Billing Results (2026-11-28, OpenRouter, $1.88 spent)
+
+> **How this relates to the table above:** the table above is SIMULATED (proves the accounting math); this section is **real money** (proves the bill). Different accounting basis — do not mix the numbers.
+> Basis: directional smoke test, n=1–2 per arm, no statistical-significance claim. Every number comes from the upstream `usage.cost` plus a self-computed "no-cache hypothetical cost"; **UAO's own metrics are not used** (`metrics.costComparison.steps` is always 0 on the proxy path).
+
+Scenario: 12-turn coding agent, 3KB static system prompt, three 3.9KB `role:'tool'` outputs, and at turn 10 the agent is asked to recall a `TRACE_ID` buried in the second output (information-fidelity probe). Each run uses a unique nonce for a cold start; arm order alternates per cycle.
+
+| Model | No-cache cost delta | Real billing delta | Input token delta | Cache hits (optimized) | Correctness |
+|---|---:|---:|---:|---:|---|
+| `deepseek/deepseek-v4-pro` | 38.0% | **50.2%** | −46% | 10880 | **1/2** |
+| `openai/gpt-6-luna` | 41.0% | 27.6% | −48% | 11024 | 2/2 |
+| `google/gemini-4-hydrogen` | 37.9% | **6.7%** | −46% | **0** (baseline 11308) | 2/2 |
+| `anthropic/claude-sonnet-5.5` | 29.3% | 29.3% | −42% | 0 (baseline 0) | 2/2 |
+| `z-ai/glm-5.3` | 14.1% | 39.7% | −41% | 9216 | 2/2 |
+| `moonshotai/kimi-k3` | **−11.3%** | 26.0% | −34% | 14208 | 2/2 |
+| `openai/gpt-6.2-astra` | 43.7% | 34.3% | −47% | 11457 | 1/1 |
+| `anthropic/claude-fable-5.2` | 25.5% | 25.5% | −36% | 0 | 1/1 |
+| `google/gemini-4-neon` | 36.3% | **8.9%** | −44% | **1050** (baseline 11358) | 1/1 |
+
+**How to read it**
+
+1. **The gap between the two delta columns is cache damage.** "No-cache cost" only measures how much the request shrank; the real-billing column is what you pay. The difference is what rewriting history cost you in lost prefix cache.
+2. **Near-useless for Gemini**: baseline hit 11.3k cached tokens, optimized hits **0** — 46% fewer tokens, only 6.7%/8.9% lower bill.
+3. **Potentially negative for Kimi K3**: no-cache cost went **up** 11.3%, because responses grew from 1794 to 2634 tokens and output is priced 83× higher than input. For output-heavy/input-cheap models compression can lose money.
+4. **Cleanest on Claude**: no prefix caching is in play (requires explicit `cache_control`), so bill savings = token savings.
+5. **Functional risk**: `deepseek-v4-pro` lost the `TRACE_ID` in 1 of 2 runs. Savings must never be bought with information loss.
+
+**Activation contract (confirmed empirically; previously undocumented)**
+
+- Only tool outputs in `role:'tool'` are compressed. The same content in `role:'user'` is **left untouched (no-op)**. Custom agents must use standard tool messages.
+- Unknown models need an injected price table: the built-in table **silently falls back to `deepseek-chat` pricing** for unrecognised models (only `estimated:true` as a hint), which skews accounting by an order of magnitude (83× for Kimi). The empirical harness injects real prices to avoid this.
+- Rewriting history breaks provider prefix caches. Decide per model using the table above; do not enable globally.
+
+Reproduce: `node tests/benchmark/empirical/real-ab.mjs --mock --cycles 1` (zero cost, plumbing only).
+Full report: [`tests/benchmark/empirical/REPORT-2026-11-28.md`](./tests/benchmark/empirical/REPORT-2026-11-28.md).
+
+---
+
 ## Development & Testing
 
 Requirements: **Node.js >= 20.0.0** (optional **Python >= 3.9** for Python proxy integration test; zero third-party runtime dependencies).

@@ -62,6 +62,8 @@
     "test:integration": "node --test tests/integration/*.test.mjs",
     "test:regression": "node --test scripts/test-context-selector.mjs scripts/test-emotion-memory-v2.mjs scripts/test-session-rotation.mjs tests/regression/*.test.mjs",
     "benchmark": "node tests/benchmark/run-benchmark.mjs",
+    "benchmark:mock": "node tests/benchmark/empirical/real-ab.mjs --mock --cycles 1",
+    "benchmark:real": "node tests/benchmark/empirical/real-ab.mjs --cycles 2",
     "cli": "node bin/uao.js"
   },
   "keywords": [
