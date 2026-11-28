@@ -227,6 +227,41 @@ export async function runDoctor(flags = {}, io = { stdout: console.log, stderr: 
     ),
   });
 
+  // 8. Shell base-URL env vars that may bypass (or loop into) the proxy
+  const proxyHostNorm = (h) => (h === 'localhost' || h === '::1' || h === '[::1]' ? '127.0.0.1' : h);
+  const hostPort = (u) => {
+    try {
+      const p = new URL(u);
+      return { host: proxyHostNorm(p.hostname), port: Number(p.port || (p.protocol === 'https:' ? 443 : 80)) };
+    } catch { return null; }
+  };
+  const proxyEp = { host: proxyHostNorm(host), port };
+  const upstreamEp = upstreamUrl ? hostPort(upstreamUrl) : null;
+  const sameEp = (a, b) => Boolean(a && b && a.host === b.host && a.port === b.port);
+  const overrides = {};
+  const conflicts = [];
+  for (const name of ['ANTHROPIC_BASE_URL', 'OPENAI_BASE_URL']) {
+    const val = process.env[name];
+    if (!val) continue;
+    const ep = hostPort(val);
+    const viaProxy = sameEp(ep, proxyEp);
+    overrides[name] = { value: redactSecrets(val), targetsProxy: viaProxy };
+    if (!viaProxy) conflicts.push({ name, code: 'BASE_URL_BYPASSES_PROXY' });
+    else if (sameEp(upstreamEp, proxyEp)) conflicts.push({ name, code: 'UPSTREAM_LOOPS_TO_PROXY' });
+  }
+  const setNames = Object.keys(overrides);
+  checks.push({
+    id: 'env.base_url_override',
+    status: conflicts.length ? 'warn' : (setNames.length ? 'pass' : 'info'),
+    code: conflicts.length ? conflicts[0].code : 'OK',
+    details: { proxy: `${host}:${port}`, overrides, conflicts },
+    message: conflicts.length
+      ? t(lang, `Shell sets ${conflicts.map((c) => c.name).join(', ')} which ${conflicts[0].code === 'UPSTREAM_LOOPS_TO_PROXY' ? 'points the proxy upstream back at itself' : `does not point at the proxy (${host}:${port}); agent traffic will bypass UAO`}.`, `当前 shell 设置了 ${conflicts.map((c) => c.name).join('、')}，${conflicts[0].code === 'UPSTREAM_LOOPS_TO_PROXY' ? '会使代理上游回指自身' : `未指向代理（${host}:${port}），Agent 流量将绕过 UAO`}。`)
+      : setNames.length
+        ? t(lang, `${setNames.join(', ')} points at the proxy (${host}:${port}).`, `${setNames.join('、')} 已指向代理（${host}:${port}）。`)
+        : t(lang, 'No ANTHROPIC_BASE_URL / OPENAI_BASE_URL override in this shell.', '当前 shell 未设置 ANTHROPIC_BASE_URL / OPENAI_BASE_URL。'),
+  });
+
   // Overall status
   let overallStatus = 'not_installed';
   if (!nodeSupported) {

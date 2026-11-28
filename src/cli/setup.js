@@ -22,6 +22,7 @@ import {
   validateHttpUrl,
 } from './env.js';
 import { t } from './i18n.js';
+import { CLIENT_TYPES, buildClientConfig, isValidClient } from './client-config.js';
 
 const VALID_MODES = new Set(['dsh', 'proxy', 'library']);
 const DEFAULT_PROVIDER_UPSTREAMS = {
@@ -198,9 +199,15 @@ export async function runSetup(flags = {}, io = { stdout: console.log, stderr: c
     }
 
     if (mode === 'proxy') {
+      const client = typeof flags.client === 'string' ? flags.client.trim().toLowerCase() : null;
+      if (flags.client !== undefined && !isValidClient(client)) {
+        const msg = t(lang, `setup: invalid --client "${flags.client}". Expected ${CLIENT_TYPES.join(', ')}.`, `setup：无效的 --client "${flags.client}"，应为 ${CLIENT_TYPES.join('、')}。`);
+        io.stderr(msg);
+        return { code: 1, error: msg };
+      }
       const provider = typeof flags.provider === 'string' && flags.provider.trim()
         ? flags.provider.trim().toLowerCase()
-        : 'openai';
+        : (client === 'claude-code' ? 'anthropic' : 'openai');
       const defaultUpstream = DEFAULT_PROVIDER_UPSTREAMS[provider] || DEFAULT_PROVIDER_UPSTREAMS.openai;
       let upstream = typeof flags.upstream === 'string' && flags.upstream.trim()
         ? flags.upstream.trim()
@@ -248,9 +255,17 @@ export async function runSetup(flags = {}, io = { stdout: console.log, stderr: c
         )
       );
 
+      const clientCfg = client ? buildClientConfig({ client, host, port }) : null;
+      if (clientCfg) {
+        io.stdout(t(lang, `
+--- Client snippet (${client}) — copy & paste ---`, `
+--- 客户端接入片段（${client}）— 可直接复制 ---`));
+        io.stdout(clientCfg.snippet);
+      }
+
       if (dryRun) {
         io.stdout(t(lang, '[dry-run] No files were written.', '[dry-run] 未写入任何文件。'));
-        return { code: 0, dryRun: true, mode, configPath, proposedConfig };
+        return { code: 0, dryRun: true, mode, configPath, proposedConfig, ...(clientCfg ? { client: clientCfg } : {}) };
       }
 
       if (rl) {
@@ -272,7 +287,15 @@ export async function runSetup(flags = {}, io = { stdout: console.log, stderr: c
           `\n配置成功！代理配置已保存到 ${configPath}。\n${backup ? `已创建备份：${backup}\n` : ''}下一步命令：\n  1. uao doctor --config "${configPath}"\n  2. uao proxy --upstream ${upstream} --host ${host} --port ${port} --provider ${provider}\n  3. 将你的 Agent 的 base_url 指向 http://${host}:${port}/v1`
         )
       );
-      return { code: 0, mode, configPath, backup, proposedConfig };
+      let snippetPath = null;
+      if (clientCfg && flags.write) {
+        snippetPath = path.join(path.dirname(configPath), `client-${client}.snippet.txt`);
+        backupFileIfExists(snippetPath);
+        fs.writeFileSync(snippetPath, `
+`, 'utf8');
+        io.stdout(t(lang, `Client snippet written to ${snippetPath} (your global agent/IDE config was not touched).`, `客户端片段已写入 ${snippetPath}（未改动你全局的 Agent/IDE 配置）。`));
+      }
+      return { code: 0, mode, configPath, backup, proposedConfig, ...(clientCfg ? { client: clientCfg, snippetPath } : {}) };
     }
 
     // library mode

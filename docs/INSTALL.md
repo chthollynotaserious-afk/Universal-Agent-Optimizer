@@ -89,3 +89,45 @@ uao uninstall --profile uao-test --yes
 # Also purge UAO-generated ledger/backup files (requires explicit second flag)
 uao uninstall --purge-data --confirm-purge --yes
 ```
+
+## 7. Connect Your Agent or IDE (Copy & Paste)
+
+### 7.1 Local proxy (any OpenAI- or Anthropic-compatible client)
+
+```bash
+# Terminal 1: start the proxy (your API key stays in your own client)
+uao proxy --upstream https://api.openai.com --provider openai --port 8787
+
+# Terminal 2: print a ready-to-paste snippet (never written to disk)
+uao print-config --client openai-compatible      # OPENAI_BASE_URL=http://127.0.0.1:8787/v1
+uao print-config --client claude-code --json     # ANTHROPIC_BASE_URL=http://127.0.0.1:8787 (no /v1)
+uao print-config --client cursor                 # Settings > Models > Override OpenAI Base URL
+uao print-config --client generic                # curl example + /health
+```
+
+For Claude Code start the proxy with `--upstream https://api.anthropic.com` (it serves `POST /v1/messages`). `uao setup --mode proxy --client <name>` prints the same snippet; add `--write` to also save it as `client-<name>.snippet.txt` next to the UAO config. Your global agent/IDE config is never modified. Run `uao doctor --check-connectivity` to verify the upstream is reachable and that no shell `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` bypasses the proxy.
+
+### 7.2 DSH bundle
+
+```bash
+uao setup --mode dsh --profile uao-test --yes
+uao doctor --profile uao-test
+```
+
+### 7.3 Library (Node.js)
+
+```bash
+npm install universal-agent-optimizer   # after npm publication; until then: npm install --global .
+```
+
+```js
+import { UniversalAgentOptimizer } from 'universal-agent-optimizer';
+const optimizer = new UniversalAgentOptimizer();
+```
+
+## 8. What Is Not Supported
+
+- Tool output carried inside `role: 'user'` messages is **not** compressed (only dedicated tool-result messages/blocks are).
+- Multimodal inputs (images, audio, files) are **not verified**; treat them as pass-through.
+- UAO is **not a gateway router**: it does no model routing, fallback, load balancing, or multi-upstream dispatch — one proxy process talks to one `--upstream`.
+- Cursor may call providers from its own servers, so a `127.0.0.1` proxy can be unreachable there without a tunnel you control.

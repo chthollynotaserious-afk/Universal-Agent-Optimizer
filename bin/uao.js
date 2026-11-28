@@ -4,6 +4,7 @@
  *
  * Commands:
  *   uao setup     [--mode dsh|proxy|library] [--profile <name>] [--lang auto|en|zh-CN]
+ *   uao print-config --client openai-compatible|claude-code|cursor|generic [--host 127.0.0.1] [--port 8787] [--json]
  *   uao doctor    [--profile <name>] [--config <path>] [--json] [--lang auto|en|zh-CN]
  *   uao uninstall [--profile <name>] [--config <path>] [--purge-data] [--lang auto|en|zh-CN]
  *   uao proxy     [--port 8787] [--host 127.0.0.1] [--upstream <url>] [--provider openai] [--ledger <file>]
@@ -22,6 +23,7 @@ import { msg, resolveLang, t } from '../src/cli/i18n.js';
 import { runSetup } from '../src/cli/setup.js';
 import { runDoctor } from '../src/cli/doctor.js';
 import { runUninstall } from '../src/cli/uninstall.js';
+import { CLIENT_TYPES, buildClientConfig, isValidClient } from '../src/cli/client-config.js';
 
 function readPackageVersion() {
   try {
@@ -74,7 +76,8 @@ export function formatHelpText(version = readPackageVersion(), lang = 'en') {
     msg(lang, 'helpHeader', version),
     '',
     msg(lang, 'usageTitle'),
-    '  uao setup [--mode dsh|proxy|library] [--profile <name>] [--dry-run] [--yes] [--lang auto|en|zh-CN]',
+    '  uao print-config --client <openai-compatible|claude-code|cursor|generic> [--host 127.0.0.1] [--port 8787] [--json]',
+    '  uao setup [--mode dsh|proxy|library] [--client <name>] [--write] [--profile <name>] [--dry-run] [--yes] [--lang auto|en|zh-CN]',
     '  uao doctor [--profile <name>] [--config <path>] [--check-connectivity] [--json] [--lang auto|en|zh-CN]',
     '  uao uninstall [--profile <name>] [--config <path>] [--purge-data] [--dry-run] [--yes] [--lang auto|en|zh-CN]',
     '  uao proxy --upstream <url> [--port 8787] [--host 127.0.0.1] [--provider openai] [--ledger <file>]',
@@ -85,6 +88,7 @@ export function formatHelpText(version = readPackageVersion(), lang = 'en') {
     msg(lang, 'examplesTitle'),
     '  uao setup --mode proxy --upstream https://api.openai.com',
     '  uao doctor --json',
+    '  uao print-config --client claude-code',
     '  uao proxy --upstream https://api.openai.com --port 8787',
     '  uao benchmark --json',
     '  uao inspect-ledger ./data/ledger.jsonl',
@@ -115,6 +119,26 @@ export async function runCli(argv = [], io = { stdout: console.log, stderr: cons
 
   if (command === 'setup') {
     return runSetup(flags, io, lang);
+  }
+
+  if (command === 'print-config') {
+    const client = typeof flags.client === 'string' ? flags.client.trim().toLowerCase() : '';
+    if (!isValidClient(client)) {
+      const errText = `print-config: --client <${CLIENT_TYPES.join('|')}> is required`;
+      io.stderr(errText);
+      return { code: 1, error: errText };
+    }
+    const host = String(flags.host || process.env.UAO_HOST || '127.0.0.1');
+    const port = Number(flags.port ?? process.env.UAO_PORT ?? 8787);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      const errText = `print-config: invalid --port "${flags.port}"`;
+      io.stderr(errText);
+      return { code: 1, error: errText };
+    }
+    const cfg = buildClientConfig({ client, host, port });
+    const out = flags.json ? JSON.stringify(cfg, null, 2) : cfg.snippet;
+    io.stdout(out);
+    return { code: 0, config: cfg, output: out };
   }
 
   if (command === 'doctor') {
