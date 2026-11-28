@@ -51,9 +51,9 @@ export function buildClientConfig({ client, host = '127.0.0.1', port = 8787 } = 
     return {
       client, baseUrl: v1, env: {},
       snippet: [
-        '# Cursor: Settings > Models > API Keys',
-        `#   Enable "Override OpenAI Base URL" and set:  ${v1}`,
-        '#   Paste your own provider API key in the OpenAI API Key field.',
+        '# Cursor: in its Models settings, find "Override OpenAI Base URL"',
+        `#   (menu location differs between Cursor versions; follow your local UI) and set:  ${v1}`,
+        '#   Use your own provider API key for the OpenAI key field.',
         '# Note: Cursor may send requests from its own servers; if localhost is',
         '#   unreachable, expose the proxy through a tunnel you control.',
       ].join('\n'),

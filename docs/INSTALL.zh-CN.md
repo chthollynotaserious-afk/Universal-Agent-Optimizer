@@ -101,7 +101,7 @@ uao proxy --upstream https://api.openai.com --provider openai --port 8787
 # 终端 2：打印可直接粘贴的片段（不落盘）
 uao print-config --client openai-compatible      # OPENAI_BASE_URL=http://127.0.0.1:8787/v1
 uao print-config --client claude-code --json     # ANTHROPIC_BASE_URL=http://127.0.0.1:8787（不带 /v1）
-uao print-config --client cursor                 # Settings > Models > Override OpenAI Base URL
+uao print-config --client cursor                 # Models settings: "Override OpenAI Base URL" (menu location varies by version)
 uao print-config --client generic                # curl 示例 + /health
 ```
 
