@@ -161,12 +161,12 @@
         │
         ▼
 ┌──────────────────────────────────────────────────────────────────────┐
-│  Universal Agent Optimizer (本项目独特生态位)                         │
+│  Universal Agent Optimizer (本项目独特生态位)                          │
 │  1. Autonomous Invocation Controller (Opt-4: 请求前拦截零产出唤醒)     │
-│  2. Session Lifecycle Engine (Opt-1: 事务化无损轮转 + 记忆沉淀 + 恢复) │
+│  2. Session Lifecycle Engine (Opt-1: 事务化无损轮转 + 记忆沉淀 + 恢复)  │
 │  3. Static/Dynamic Dedup & Cache Economics (Opt-3: 前缀保护与净收益)   │
-│  4. Contextual Tool Governance & Loop Guard (Opt-2 + Opt-5)          │
-│  5. Optional State Provider Interface (去 Author Agent 耦合的状态扩展点)     │
+│  4. Contextual Tool Governance & Loop Guard (Opt-2 + Opt-5)           │
+│  5. Optional State Provider Interface (去Author Agent 耦合的状态扩展点)│
 └───────┬──────────────────────────────────────────────┬───────────────┘
         │ (Payload / Tool Output Compression Plugins)  │ (Provider Gateway)
         ▼                                              ▼
