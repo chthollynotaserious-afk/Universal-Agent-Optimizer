@@ -15,6 +15,7 @@ import crypto from 'node:crypto';
 import { DEFAULT_PRICE_TABLE } from './model-prices.js';
 import { estimateTokens } from './cache-economics.js';
 import { resolveModelProfile } from './model-profile.js';
+import { extractCacheUsage, resolveCacheGuards } from './cache-guard.js';
 import { SessionLifecycleController } from './session-lifecycle.js';
 import { InvocationController } from './invocation-controller.js';
 import { ToolGovernance } from './tool-governance.js';
@@ -62,6 +63,9 @@ export class UniversalAgentOptimizer {
     this.cacheTracker = config.cacheTracker || new CacheTracker();
     this.profileCounts = {};
     this.guardCounts = { skipCompressBelowCacheThreshold: 0 };
+    // observed-hit-ratio freeze (cacheGuards.freezeOnObservedHitRatio / minInputForRatio, env UAO_CACHE_FREEZE_RATIO)
+    this.cacheGuards = resolveCacheGuards(config.cacheGuards);
+    this.cacheGuardCounts = { frozenSessions: 0, frozenSkippedBytes: 0 };
     // cache-protect min-prefix guard (UAO_MIN_COMPRESSED_TOKENS, default 2500; chars/4 estimate)
     const envMin = Number(process.env.UAO_MIN_COMPRESSED_TOKENS);
     this.minCompressedTokens = Number.isFinite(Number(config.minCompressedTokens)) && config.minCompressedTokens !== undefined
@@ -86,6 +90,9 @@ export class UniversalAgentOptimizer {
         lastInputTokens: 0,
         frozenToolOutputs: new Map(),
         observedCacheHitTokens: 0,
+        observedInputTokens: 0,
+        cacheHitForRatio: 0,
+        cacheFrozen: false,
         skipLogged: false,
       };
       this.conversationStates.set(key, st);
@@ -114,6 +121,8 @@ export class UniversalAgentOptimizer {
       verifyRecovery: ctx.verifyRecovery,
       agentName: ctx.agentId || 'Assistant',
     });
+
+    if (rotation.rotated) { st.observedInputTokens = 0; st.cacheHitForRatio = 0; st.observedCacheHitTokens = 0; st.cacheFrozen = false; } // new prefix: restart observation
 
     const activeSessionId = this.globalState.sessions[key] || ctx.sessionId || `sess_${key}`;
     this.globalState.sessions[key] = activeSessionId;
@@ -158,7 +167,8 @@ export class UniversalAgentOptimizer {
     const frozenKeyOf = (msg) => `${msg.tool_call_id || ''}:${crypto.createHash('sha256').update(msg.content, 'utf8').digest('hex').slice(0, 24)}`;
     const isEligible = (msg) => msg.role === 'tool' && typeof msg.content === 'string'
       && msg.content.length > this.retentionStore.maxInlineChars;
-    const compressMsg = (msg) => this.compressor.compressOnce(msg.content, {
+    // B: lossless JSON slimming first, then the (lossy) compressor on the slimmed text
+    const compressMsg = (msg) => this.compressor.compressOnce(this.retentionStore.compact(msg.content).text, {
       contentType: 'tool_output',
       model: ctx.model || 'deepseek-chat',
       alreadyCompressedBy: msg._compressedBy || null,
@@ -166,7 +176,7 @@ export class UniversalAgentOptimizer {
 
     // cache-protect min-prefix guard: decide ONCE per not-yet-frozen tool output. If compressing would push the
     // whole prompt under the provider's implicit-cache threshold (and cache evidence exists), freeze the ORIGINAL.
-    if (profile.toolOutput === 'freeze') {
+    if (profile.toolOutput === 'freeze' && !st.cacheFrozen) {
       const fresh = (ctx.messages || []).filter((m) => isEligible(m) && !st.frozenToolOutputs.has(frozenKeyOf(m)));
       if (fresh.length) {
         const comps = new Map();
@@ -205,11 +215,26 @@ export class UniversalAgentOptimizer {
         continue;
       }
       const compressOne = () => compressMsg(msg);
-      if (profile.toolOutput === 'freeze') {
+      if (st.cacheFrozen) {
+        // A: session is served from cache -> history is immutable. Seen messages keep their exact earlier form;
+        // first-seen ones skip the lossy compressor (only lossless slimming, which touches the new tail only).
+        const k = frozenKeyOf(msg);
+        let f = st.frozenToolOutputs.get(k);
+        if (!f) {
+          f = { content: this.retentionStore.compact(msg.content).text, compressedBy: null };
+          this.cacheGuardCounts.frozenSkippedBytes += msg.content.length;
+          if (st.frozenToolOutputs.size >= 2000) st.frozenToolOutputs.delete(st.frozenToolOutputs.keys().next().value);
+          st.frozenToolOutputs.set(k, f);
+        }
+        messages.push({ ...msg, content: f.content, _compressedBy: f.compressedBy });
+      } else if (profile.toolOutput === 'freeze') {
         const frozen = st.frozenToolOutputs.get(frozenKeyOf(msg));
         messages.push({ ...msg, content: frozen.content, _compressedBy: frozen.compressedBy });
       } else {
         const comp = await compressOne();
+        // remember what was sent so a later freeze keeps this message byte-identical
+        if (st.frozenToolOutputs.size >= 2000) st.frozenToolOutputs.delete(st.frozenToolOutputs.keys().next().value);
+        st.frozenToolOutputs.set(frozenKeyOf(msg), { content: comp.content, compressedBy: comp.compressedBy || null });
         messages.push({ ...msg, content: comp.content, _compressedBy: comp.compressedBy || null });
       }
     }
@@ -290,6 +315,7 @@ export class UniversalAgentOptimizer {
 
     st.lastInputTokens = entry.buckets.cacheMiss + entry.buckets.cacheHit + entry.buckets.cacheWrite;
     st.observedCacheHitTokens += entry.buckets.cacheHit || 0;
+    this._observeCacheHit(st, response.usage, entry);
 
     if (response.baselineUsage) {
       this.costTracker.trackStep({
@@ -305,6 +331,21 @@ export class UniversalAgentOptimizer {
     }
 
     return entry;
+  }
+
+  /** A: accumulate hit ratio per conversation; freeze once it is high enough on enough input. */
+  _observeCacheHit(st, usage, entry) {
+    const u = extractCacheUsage(usage);
+    const input = u ? u.input : (entry.buckets.cacheMiss + entry.buckets.cacheHit + entry.buckets.cacheWrite);
+    const cached = u ? u.cached : entry.buckets.cacheHit;
+    st.observedInputTokens += input;
+    st.cacheHitForRatio += cached;
+    const { freezeOnObservedHitRatio: thr, minInputForRatio: minIn } = this.cacheGuards;
+    if (!st.cacheFrozen && thr > 0 && st.observedInputTokens >= minIn && st.cacheHitForRatio / st.observedInputTokens >= thr) {
+      st.cacheFrozen = true;
+      this.cacheGuardCounts.frozenSessions += 1;
+      console.warn(`[uao] cache freeze: session hit ratio ${(st.cacheHitForRatio / st.observedInputTokens).toFixed(3)} >= ${thr}; compression disabled for this session`);
+    }
   }
 
   /**
@@ -346,6 +387,8 @@ export class UniversalAgentOptimizer {
       cache: this.cacheTracker.stats(),
       profiles: { ...this.profileCounts },
       guards: { ...this.guardCounts },
+      cacheGuards: { ...this.cacheGuardCounts },
+      retention: { ...this.retentionStore.compactStats },
       auditCount: this.auditLog.entries.length,
     };
   }
