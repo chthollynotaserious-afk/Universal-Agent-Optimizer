@@ -30,7 +30,7 @@ const isEmpty = (v) => v === false || v === '' || (Array.isArray(v) && v.length 
 
 function walk(v, o, st, whitelisted = false) {
   if (Array.isArray(v)) {
-    let items = v.map((x) => walk(x, o, st));
+    let items = v.map((x) => walk(x, o, st, whitelisted));
     if (whitelisted) st.protectedArrays.add(items);
     return items;
   }
@@ -40,7 +40,7 @@ function walk(v, o, st, whitelisted = false) {
   const keptText = [];
   for (const [k, raw] of Object.entries(v)) {
     const keep = o.stripKeys.has(k);
-    const val = walk(raw, o, st, keep);
+    const val = walk(raw, o, st, keep || whitelisted);
     if (keep) { out[k] = val; continue; }
     if (isEmpty(val)) { st.strippedEmpty += 1; continue; }
     if (TEXT_KEYS.includes(k) && typeof val === 'string') {
@@ -62,7 +62,8 @@ function shrinkToBudget(tree, out, o, st) {
   const arrays = [];
   const collect = (v) => {
     if (Array.isArray(v)) {
-      if (!st.protectedArrays.has(v)) arrays.push(v);
+      if (st.protectedArrays.has(v)) return; // whitelisted subtree is protected as a whole
+      arrays.push(v);
       v.forEach(collect);
     } else if (isPlainObject(v)) Object.values(v).forEach(collect);
   };

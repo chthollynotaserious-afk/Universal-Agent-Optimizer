@@ -264,3 +264,12 @@ test('compact json: tight budget cuts with marker, error items are never dropped
   assert.deepEqual(comp.rows.filter((x) => x.error).map((x) => x.error), ['e7', 'e27', 'e47']);
   assertLossless(orig, comp, '$', WL);
 });
+
+test('compact json: arrays nested anywhere under a whitelisted key are protected as a subtree', () => {
+  const big = Array.from({ length: 40 }, (_, i) => ({ n: i, pad: 'x'.repeat(30) }));
+  const input = JSON.stringify({ error: { detail: { rows: big } }, other: Array.from({ length: 40 }, (_, i) => ({ m: i, pad: 'y'.repeat(30) })) });
+  const r = compactJsonText(input, { maxBatchChars: 800 });
+  const out = JSON.parse(r.text);
+  assert.strictEqual(out.error.detail.rows.length, 40);
+  assert.ok(out.other.length < 40);
+});
