@@ -14,7 +14,7 @@
 | Cache 感知成本门控（`analyzePrefixStability`, `evaluateOptimizationEconomics`） | Verified | Verified | Verified | [cache-economics.test.mjs](../tests/unit/cache-economics.test.mjs), [dsh-bundle.test.mjs](../tests/integration/dsh-bundle.test.mjs) |
 | 工具 Schema 治理（`ToolGovernance`） | Verified | Partial（仅当请求携带 `tools` 与场景 Header 时） | Partial（通过 `ctx.uao.prepareRequest` 调用；直接挂载 DSH 工具注册钩子为 Planned） | [tool-governance-dedup-acl.test.mjs](../tests/unit/tool-governance-dedup-acl.test.mjs) |
 | 主动调用控制（`InvocationController`） | Verified | Unsupported（纯 HTTP 层无框架唤醒信号） | Planned | [invocation-retention-state.test.mjs](../tests/unit/invocation-retention-state.test.mjs) |
-| 事务性会话轮转（`SessionLifecycleManager`） | Verified | Unsupported（需要宿主会话持久化与 Flush 钩子） | Planned | [session-lifecycle.test.mjs](../tests/unit/session-lifecycle.test.mjs) |
+| 事务性会话轮转（`SessionLifecycleController`） | Verified | Unsupported（需要宿主会话持久化与 Flush 钩子） | Partial（手动调用 `ctx.uao.prepareRequest` 可进入 Core 轮转逻辑；DSH 的 flush、持久化、恢复与自动生命周期钩子尚未接线） | [session-lifecycle.test.mjs](../tests/unit/session-lifecycle.test.mjs), [dsh-bundle.test.mjs](../tests/integration/dsh-bundle.test.mjs) |
 | 上下文 ACL（`selectUniversalContext`） | Verified | Unsupported（需要调用方提供身份与作用域元数据） | Planned | [tool-governance-dedup-acl.test.mjs](../tests/unit/tool-governance-dedup-acl.test.mjs) |
 | 外部优化器协调（`SingleCompressorCoordinator`） | Verified | Verified | Partial（可通过 `ctx.uao.optimizer` 调用） | [external-plugins-proxy.test.mjs](../tests/integration/external-plugins-proxy.test.mjs) |
 | DSH Bundle 识别与 Cordis 生命周期（`dsh.bundle.patch`） | N/A | N/A | Verified（`@deepseek-ai/dsh@0.2.1-rc.5`） | [dsh-bundle.test.mjs](../tests/integration/dsh-bundle.test.mjs) |

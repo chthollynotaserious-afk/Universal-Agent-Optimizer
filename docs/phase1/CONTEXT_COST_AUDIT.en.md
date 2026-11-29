@@ -14,7 +14,7 @@
 |---|---:|---:|---|---|
 | **1. Tool Schemas (124 tools)** | `~25,000–28,000` | `18%–20%` | `request/header.tools`: `80,122` chars | Remove dead tools (`onebot-min`) + scene isolation |
 | **2. Base System Prompt** | `~4,500–5,500` | `3%–4%` | `system/message ~14,569` chars | Keep static to protect KV prefix |
-| **3. Accumulated History (#1 Driver)** | `~105,000–125,000+` | `75%–80%` | `session-5d06` Turn 92: `1.69MB` user + `1.36MB` tool + `0.69MB` assistant even after 14 compactions | Enforce session turn/idle rotation + strip repeated static `base` |
+| **3. Accumulated History (#1 Driver)** | `~105,000–125,000+` | `75%–80%` | `session-001` Turn 92: `1.69MB` user + `1.36MB` tool + `0.69MB` assistant even after 14 compactions | Enforce session turn/idle rotation + strip repeated static `base` |
 | **4. Per-Turn Dynamic + Memory** | `~3,500–5,500` | `2.5%–4%` | `wakeSnapshot` + memory cards + hints | Keep dynamic memory (`~882` chars), move static rules out |
 
 ---

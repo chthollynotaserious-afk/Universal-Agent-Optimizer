@@ -11,8 +11,11 @@
  *   - Token Ledger, Cost Tracker, Cache Tracker & Audit Log
  */
 
-import { DEFAULT_PRICE_TABLE } from './model-prices.js';
+import crypto from 'node:crypto';
+import { DEFAULT_PRICE_TABLE, observeProvider, getPricingMetrics } from './model-prices.js';
 import { estimateTokens } from './cache-economics.js';
+import { resolveModelProfile } from './model-profile.js';
+import { extractCacheUsage, resolveCacheGuards } from './cache-guard.js';
 import { SessionLifecycleController } from './session-lifecycle.js';
 import { InvocationController } from './invocation-controller.js';
 import { ToolGovernance } from './tool-governance.js';
@@ -58,6 +61,17 @@ export class UniversalAgentOptimizer {
     });
     this.costTracker = config.costTracker || new CostTracker({ priceTable: this.priceTable });
     this.cacheTracker = config.cacheTracker || new CacheTracker();
+    this.profileCounts = {};
+    this.guardCounts = { skipCompressBelowCacheThreshold: 0 };
+    // observed-hit-ratio freeze (cacheGuards.freezeOnObservedHitRatio / minInputForRatio, env UAO_CACHE_FREEZE_RATIO)
+    this.cacheGuards = resolveCacheGuards(config.cacheGuards);
+    this.cacheGuardCounts = { frozenSessions: 0, frozenSkippedBytes: 0 };
+    // cache-protect min-prefix guard (UAO_MIN_COMPRESSED_TOKENS, default 2500; chars/4 estimate)
+    const envMin = Number(process.env.UAO_MIN_COMPRESSED_TOKENS);
+    this.minCompressedTokens = Number.isFinite(Number(config.minCompressedTokens)) && config.minCompressedTokens !== undefined
+      ? Number(config.minCompressedTokens)
+      : (Number.isFinite(envMin) && process.env.UAO_MIN_COMPRESSED_TOKENS ? envMin : 2500);
+    this.minCompressedRequireObserved = config.minCompressedRequireObserved ?? process.env.UAO_MIN_COMPRESSED_REQUIRE_OBSERVED === '1';
 
     // Runtime per-conversation state
     this.globalState = { sessions: {}, sessionHistory: {} };
@@ -74,6 +88,12 @@ export class UniversalAgentOptimizer {
         pendingHandoff: null,
         recentMessages: [],
         lastInputTokens: 0,
+        frozenToolOutputs: new Map(),
+        observedCacheHitTokens: 0,
+        observedInputTokens: 0,
+        cacheHitForRatio: 0,
+        cacheFrozen: false,
+        skipLogged: false,
       };
       this.conversationStates.set(key, st);
     }
@@ -101,6 +121,8 @@ export class UniversalAgentOptimizer {
       verifyRecovery: ctx.verifyRecovery,
       agentName: ctx.agentId || 'Assistant',
     });
+
+    if (rotation.rotated) { st.observedInputTokens = 0; st.cacheHitForRatio = 0; st.observedCacheHitTokens = 0; st.cacheFrozen = false; } // new prefix: restart observation
 
     const activeSessionId = this.globalState.sessions[key] || ctx.sessionId || `sess_${key}`;
     this.globalState.sessions[key] = activeSessionId;
@@ -132,17 +154,102 @@ export class UniversalAgentOptimizer {
     const stateSignals = await this.stateProvider.getContextSignals({ conversationKey: key, now });
 
     // 5. Retain / compress oversized tool messages safely
+    //    Behaviour depends on the per-model profile (see model-profile.js):
+    //      aggressive    -> compress on every request (legacy)
+    //      cache-protect -> compress once before first send, then reuse the frozen result byte-for-byte
+    //      output-first  -> leave input untouched
+    // Pass the provider through: the same model name can be served at two very different price
+    // sheets (e.g. deepseek-v4.1-flash via Wafer vs the official Baidu route), and without it the
+    // profile resolver always falls back to the top-level node and silently misprices the session.
+    const profile = resolveModelProfile(ctx.model || 'deepseek-chat', {
+      table: this.priceTable,
+      overrides: this.config.modelProfile,
+      provider: ctx.provider || null,
+    });
+    this.profileCounts[profile.name] = (this.profileCounts[profile.name] || 0) + 1;
     const messages = [];
-    for (const msg of (ctx.messages || [])) {
-      if (msg.role === 'tool' && typeof msg.content === 'string' && msg.content.length > this.retentionStore.maxInlineChars) {
-        const comp = await this.compressor.compressOnce(msg.content, {
-          contentType: 'tool_output',
-          model: ctx.model || 'deepseek-chat',
-          alreadyCompressedBy: msg._compressedBy || null,
+    const frozenKeyOf = (msg) => `${msg.tool_call_id || ''}:${crypto.createHash('sha256').update(msg.content, 'utf8').digest('hex').slice(0, 24)}`;
+    const isEligible = (msg) => msg.role === 'tool' && typeof msg.content === 'string'
+      && msg.content.length > this.retentionStore.maxInlineChars;
+    // B: lossless JSON slimming first, then the (lossy) compressor on the slimmed text
+    const compressMsg = (msg) => {
+      const slim = this.retentionStore.compact(msg.content, profile.name).text;
+      // Threshold separation: maxInlineChars gates the ORIGINAL size only. Once the lossless slim pass
+      // already fits, handing the shrunken text to a coarser (head/tail) compressor can only cut into
+      // real content for a few bytes of gain - it used to delete mid-content facts. Stop here.
+      if (slim.length <= this.retentionStore.maxInlineChars) {
+        return { ok: true, applied: slim !== msg.content, content: slim, compressedBy: null, tokensSaved: 0 };
+      }
+      return this.compressor.compressOnce(slim, {
+        contentType: 'tool_output',
+        model: ctx.model || 'deepseek-chat',
+        alreadyCompressedBy: msg._compressedBy || null,
+      });
+    };
+
+    // cache-protect min-prefix guard: decide ONCE per not-yet-frozen tool output. If compressing would push the
+    // whole prompt under the provider's implicit-cache threshold (and cache evidence exists), freeze the ORIGINAL.
+    if (profile.toolOutput === 'freeze' && !st.cacheFrozen) {
+      const fresh = (ctx.messages || []).filter((m) => isEligible(m) && !st.frozenToolOutputs.has(frozenKeyOf(m)));
+      if (fresh.length) {
+        const comps = new Map();
+        for (const m of fresh) comps.set(frozenKeyOf(m), await compressMsg(m));
+        const projected = (ctx.messages || []).map((m) => {
+          if (!isEligible(m)) return m;
+          const k = frozenKeyOf(m);
+          const f = st.frozenToolOutputs.get(k) || (comps.get(k) && { content: comps.get(k).content });
+          return f ? { ...m, content: f.content } : m;
         });
-        messages.push({ ...msg, content: comp.content, _compressedBy: comp.compressedBy || null });
-      } else {
+        const projectedTokens = estimateTokens(projected) + Math.ceil(String(ctx.staticText || '').length / 4);
+        const cacheEvidence = !this.minCompressedRequireObserved || st.observedCacheHitTokens > 0;
+        const skip = cacheEvidence && projectedTokens < this.minCompressedTokens;
+        if (skip && !st.skipLogged) {
+          st.skipLogged = true;
+          this.guardCounts.skipCompressBelowCacheThreshold += 1;
+          console.warn(`[uao] skip compress: below cache threshold (projected ~${projectedTokens} < ${this.minCompressedTokens} tokens, model=${ctx.model})`);
+        } else if (skip) {
+          this.guardCounts.skipCompressBelowCacheThreshold += 1;
+        }
+        for (const m of fresh) {
+          const k = frozenKeyOf(m);
+          const comp = comps.get(k);
+          if (st.frozenToolOutputs.size >= 2000) st.frozenToolOutputs.delete(st.frozenToolOutputs.keys().next().value);
+          st.frozenToolOutputs.set(k, skip
+            ? { content: m.content, compressedBy: null }
+            : { content: comp.content, compressedBy: comp.compressedBy || null });
+        }
+      }
+    }
+
+    for (const msg of (ctx.messages || [])) {
+      const eligible = isEligible(msg);
+      if (!eligible) {
         messages.push(msg);
+        continue;
+      }
+      const compressOne = () => compressMsg(msg);
+      if (st.cacheFrozen || profile.toolOutput === 'none') {
+        // output-first (none): entry normalisation only -> lossless slimming of first-seen outputs, ledgered so replays stay byte-identical.
+        // A: session is served from cache -> history is immutable. Seen messages keep their exact earlier form;
+        // first-seen ones skip the lossy compressor (only lossless slimming, which touches the new tail only).
+        const k = frozenKeyOf(msg);
+        let f = st.frozenToolOutputs.get(k);
+        if (!f) {
+          f = { content: this.retentionStore.compact(msg.content, profile.name).text, compressedBy: null };
+          if (st.cacheFrozen) this.cacheGuardCounts.frozenSkippedBytes += msg.content.length;
+          if (st.frozenToolOutputs.size >= 2000) st.frozenToolOutputs.delete(st.frozenToolOutputs.keys().next().value);
+          st.frozenToolOutputs.set(k, f);
+        }
+        messages.push({ ...msg, content: f.content, _compressedBy: f.compressedBy });
+      } else if (profile.toolOutput === 'freeze') {
+        const frozen = st.frozenToolOutputs.get(frozenKeyOf(msg));
+        messages.push({ ...msg, content: frozen.content, _compressedBy: frozen.compressedBy });
+      } else {
+        const comp = await compressOne();
+        // remember what was sent so a later freeze keeps this message byte-identical
+        if (st.frozenToolOutputs.size >= 2000) st.frozenToolOutputs.delete(st.frozenToolOutputs.keys().next().value);
+        st.frozenToolOutputs.set(frozenKeyOf(msg), { content: comp.content, compressedBy: comp.compressedBy || null });
+        messages.push({ ...msg, content: comp.content, _compressedBy: comp.compressedBy || null });
       }
     }
 
@@ -164,6 +271,8 @@ export class UniversalAgentOptimizer {
       emittedItems: dedup.emittedItems,
       stateSignals,
       messages,
+      profile,
+      outputControl: profile.outputControl ? { ...profile.outputControl, ...(this.config.outputControl || {}) } : null,
       tools: toolDecision.tools,
       toolGovernance: toolDecision,
       cacheCheck,
@@ -218,7 +327,13 @@ export class UniversalAgentOptimizer {
       ts: now,
     });
 
+    // (model, provider) pricing: remember which upstream node answered so the NEXT request is classified on its real price
+    // (OpenRouter returns it as top-level provider; Anthropic has none -> skipped).
+    observeProvider(ctx.model || 'deepseek-chat', response.upstreamProvider ?? response.provider);
+
     st.lastInputTokens = entry.buckets.cacheMiss + entry.buckets.cacheHit + entry.buckets.cacheWrite;
+    st.observedCacheHitTokens += entry.buckets.cacheHit || 0;
+    this._observeCacheHit(st, response.usage, entry);
 
     if (response.baselineUsage) {
       this.costTracker.trackStep({
@@ -234,6 +349,21 @@ export class UniversalAgentOptimizer {
     }
 
     return entry;
+  }
+
+  /** A: accumulate hit ratio per conversation; freeze once it is high enough on enough input. */
+  _observeCacheHit(st, usage, entry) {
+    const u = extractCacheUsage(usage);
+    const input = u ? u.input : (entry.buckets.cacheMiss + entry.buckets.cacheHit + entry.buckets.cacheWrite);
+    const cached = u ? u.cached : entry.buckets.cacheHit;
+    st.observedInputTokens += input;
+    st.cacheHitForRatio += cached;
+    const { freezeOnObservedHitRatio: thr, minInputForRatio: minIn } = this.cacheGuards;
+    if (!st.cacheFrozen && thr > 0 && st.observedInputTokens >= minIn && st.cacheHitForRatio / st.observedInputTokens >= thr) {
+      st.cacheFrozen = true;
+      this.cacheGuardCounts.frozenSessions += 1;
+      console.warn(`[uao] cache freeze: session hit ratio ${(st.cacheHitForRatio / st.observedInputTokens).toFixed(3)} >= ${thr}; compression disabled for this session`);
+    }
   }
 
   /**
@@ -273,6 +403,11 @@ export class UniversalAgentOptimizer {
       ledger: this.ledger.summary(),
       costComparison: this.costTracker.report(),
       cache: this.cacheTracker.stats(),
+      profiles: { ...this.profileCounts },
+      guards: { ...this.guardCounts },
+      cacheGuards: { ...this.cacheGuardCounts },
+      pricing: getPricingMetrics(),
+      retention: { ...this.retentionStore.compactStats },
       auditCount: this.auditLog.entries.length,
     };
   }

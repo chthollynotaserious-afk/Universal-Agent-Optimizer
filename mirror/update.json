@@ -1,0 +1,13 @@
+{
+  "name": "universal-agent-optimizer",
+  "channel": "alpha",
+  "version": "2.0.0-alpha.2",
+  "releasedAt": "2026-11-28T20:06:28.065Z",
+  "tarball": "uao-2.0.0-alpha.2.tgz",
+  "sha256": "354334cef8a0fe5eb5e6230f07129fbc1c01a0e28f11875940254603b0116784",
+  "size": 496842,
+  "minVersion": "2.0.0-alpha.2",
+  "notes": "Mirror package for 2.0.0-alpha.2.",
+  "keyId": "uao-update-2026-1",
+  "sig": "+cHNgDYhuNlTIiTllrKe035plM9o7OS7IFmsDGYxvZhOVgroDfBF7bmEK5xph/3CssXxEfky0NbEnUpQ207XAQ=="
+}

@@ -3,6 +3,15 @@ node_modules/
 *.bak
 *.bak-*
 *.tgz
+!mirror/*.tgz
 __pycache__/
 *.pyc
 .DS_Store
+tests/benchmark/empirical/results/
+/results/
+
+# Runtime data (local database and sqlite sidecars)
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.migrate.lock

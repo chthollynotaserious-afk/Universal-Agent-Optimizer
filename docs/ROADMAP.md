@@ -3,7 +3,7 @@
 # Universal Agent Optimizer Roadmap
 
 - **Baseline:** `1.0.0` (Author Agent production extraction baseline)
-- **Current Milestone:** `2.0.0-alpha.2` (P0 + P1 + P2-1~P2-3 + P2-5 implemented & verified locally; P2-4 live empirical benchmarks pending user-provided API credentials)
+- **Current Milestone:** `2.0.0-alpha.2` on `uao/empirical-bench` (P0 + P1 + P2-1~P2-3 complete; P2-5 implementation and local verification complete, public release pending; P2-4 deferred by project owner)
 - **Guiding Principle:** Build verifiable infrastructure first (P0), deliver core lifecycle/economics differentiators (P1), then expand ecosystem & SDK/CLI packaging (P2)—while maintaining 100% backward compatibility with legacy `Opt-1 ~ Opt-5`.
 
 ---
@@ -39,5 +39,5 @@
 | **P2-1** | Single-Compressor + Plugins | `src/plugins/{compression,external-optimizer}.js` (`HeadroomPlugin`, `ContextCompressPlugin`, `RTKPlugin` + `CircuitBreaker`) | Prevents double compression; 100% fallback on mock outage/timeout | Done (local mocks) |
 | **P2-2** | Local HTTP Transparent Proxy | `src/proxy/server.js` (`/v1/chat/completions`, `/v1/messages`, `/health`, `/metrics`) | Integration tests verify proxy interception & ledger accounting | Done (local stub) |
 | **P2-3** | MCP & LangGraph Adapters | `src/adapters/mcp.js`, `src/adapters/langgraph.js` | Simulated MCP tool & LangGraph node tests pass | Done |
-| **P2-4** | Live Empirical Third-Party Benchmark | Live comparison against Headroom / ContextPilot / context-compress under user-approved API budget | Audited `empirical` comparison report with real `observed` billing | Pending (needs API credentials / local external daemons) |
-| **P2-5** | npm Packaging, `.d.ts`, CLI & Python Client | `package.json` `exports`/`bin`/`types`, `types/index.d.ts`, `bin/uao.js`, `python/uao_client.py` | Clean `npm pack` install, export-parity test, and Python proxy client test pass | In Progress (current branch) |
+| **P2-4** | Live Empirical Third-Party Benchmark | Live comparison against Headroom / ContextPilot / context-compress under user-approved API budget | Audited `empirical` comparison report with real `observed` billing | Deferred by project owner; do not run for this archive pass |
+| **P2-5** | npm Packaging, `.d.ts`, CLI & Python Client | `package.json` `exports`/`bin`/`types`, `types/index.d.ts`, `bin/uao.js`, `python/uao_client.py`, update channel | Clean `npm pack` install, export-parity test, and Python proxy client test pass | Implementation and local verification complete; npm packages and GitHub Release are not published |

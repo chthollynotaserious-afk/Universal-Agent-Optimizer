@@ -4,7 +4,7 @@
 
 ## 1. Three Empirical Corrections from Live Traces
 
-Using live telemetry (`context-telemetry-bridge.jsonl`) and raw session traces (`session-5d062d1c...v4.jsonl.zstd`):
+Using live telemetry (`context-telemetry-bridge.jsonl`) and raw session traces (`session-001.v4.jsonl.zstd`):
 
 ### 1.1 Correction 1: What Does Prepending Current Time to `user/message` Break vs. Preserve?
 - Because messages `[0] .. [k-1]` in history already contain their past timestamps frozen in storage, adding current time at byte `0` of new message `[k]` **does NOT break historical KV Cache (`[0] .. [k-1]`)**:

@@ -10,6 +10,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { compactJsonText, DEFAULT_STRIP_KEYS, DEFAULT_PRIORITY_KEYS } from './compact-json.js';
 
 export class ToolResultRetentionStore {
   constructor({
@@ -18,6 +19,12 @@ export class ToolResultRetentionStore {
     headChars = 700,
     tailChars = 500,
     maxEntries = 1000,
+    compactJson = true,
+    maxArrayItems = 20,
+    maxBatchChars = 4000,
+    stripKeys = DEFAULT_STRIP_KEYS,
+    priorityKeys = DEFAULT_PRIORITY_KEYS,
+    truncateByProfile = {},
   } = {}) {
     this.dir = dir;
     this.maxInlineChars = maxInlineChars;
@@ -25,6 +32,24 @@ export class ToolResultRetentionStore {
     this.tailChars = tailChars;
     this.maxEntries = maxEntries;
     this.entries = new Map();
+    // lossless JSON slimming (runs before compression); UAO_COMPACT_JSON=0|1 overrides the option
+    const envCj = process.env.UAO_COMPACT_JSON;
+    this.compactJson = envCj === '0' || envCj === 'false' ? false : (envCj === '1' || envCj === 'true' ? true : compactJson !== false);
+    this.maxArrayItems = maxArrayItems;
+    this.maxBatchChars = maxBatchChars;
+    this.stripKeys = stripKeys;
+    this.priorityKeys = priorityKeys;
+    // per-profile switch for budget-driven array dropping; output-first never drops items (input stays semantically lossless)
+    this.truncateByProfile = { 'cache-protect': true, aggressive: true, 'output-first': false, ...truncateByProfile };
+    this.compactStats = { applied: 0, charsSaved: 0 };
+  }
+
+  /** Lossless JSON slimming of one tool output; returns the input untouched when disabled / not JSON / no gain. */
+  compact(text, profileName = null) {
+    if (!this.compactJson) return { text, changed: false, stats: { skipped: 'disabled' } };
+    const r = compactJsonText(text, { maxArrayItems: this.maxArrayItems, maxBatchChars: this.maxBatchChars, stripKeys: this.stripKeys, priorityKeys: this.priorityKeys, truncate: profileName == null ? true : this.truncateByProfile[profileName] !== false });
+    if (r.changed) { this.compactStats.applied += 1; this.compactStats.charsSaved += r.stats.charsBefore - r.stats.charsAfter; }
+    return r;
   }
 
   retain({ toolName = 'tool', rawOutput, now = Date.now() }) {
@@ -67,10 +92,12 @@ export class ToolResultRetentionStore {
 
     const head = text.slice(0, this.headChars).trimEnd();
     const tail = text.slice(-this.tailChars).trimStart();
+    const omittedChars = Math.max(0, text.length - head.length - tail.length);
     const inlineText = [
       `[Retained Tool Output: refId=${refId}, tool=${toolName}, chars=${text.length}, lines=${lines.length}, sha256=${sha256.slice(0, 10)}]`,
       '--- HEAD ---',
       head,
+      `--- MIDDLE OMITTED: ${omittedChars} chars (this is NOT the full output) ---`,
       '--- TAIL ---',
       tail,
       `[Use retrieveToolResult("${refId}", { startLine, endLine, query }) to inspect omitted middle lines.]`,

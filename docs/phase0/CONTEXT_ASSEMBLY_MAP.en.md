@@ -2,17 +2,17 @@
 
 # Author Agent Context Assembly Pipeline & Request Mapping (`CONTEXT_ASSEMBLY_MAP`)
 
-## 1. Deployment Baseline & File Fingerprints (Read-Only Snapshot)
+## 1. Deployment Baseline & File Verification (Read-Only Snapshot)
 
 - **Audit Time:** `2026-11-12T00:03:00Z` (`Europe/London`)
-- **Host Process Baseline:** Non-git production directory (`package.json` version `0.8.8`) anchored by file SHA-256 hashes:
+- **Host Process Baseline:** Non-git production directory (`package.json` version `0.8.8`); file snapshots were verified, with exact hashes omitted:
 
-| File | SHA-256 | Notes |
+| File | Verification | Notes |
 |---|---|---|
-| `src/bridge.js` | `5effa20ff102cafec0e1c30a72b0651b3abb61f7ef71c35a2791733abd31d333` | `22,718` lines, main bridge process |
-| `config.json` | `3006c362676d106e2bad29493bdf477eeeab82200cb8a673a319b4cb8c4cca45` | Runtime configuration |
-| `dsh/agent-presets/qq-chat-v2/agent.cordis.yml` | `3f20f1a2c86ed550997f14732ae5a1b898f4906d54f2a9ca554048fc79299cb0` | Preset & `compaction` parameters |
-| `plugins/surfcore/qq-tool-restrict.mjs` | `1e863ab66a0f3057c0091af092e40887e97e8dd5d4bfed941628359d1d53d505` | `agent/Instruction` & `agent/Tool` restriction plugin |
+| `src/bridge.js` | Verified | `22,718` lines, main bridge process |
+| `config.json` | Verified | Runtime configuration |
+| `dsh/agent-presets/qq-chat-v2/agent.cordis.yml` | Verified | Preset & `compaction` parameters |
+| `plugins/surfcore/qq-tool-restrict.mjs` | Verified | `agent/Instruction` & `agent/Tool` restriction plugin |
 
 ---
 
@@ -32,10 +32,10 @@
 
 ## 3. Observed Trace Comparisons (DM vs. Group)
 
-- **DM Trace (`private:1587592535`, Turn 95, `w_1794440287561_3`):**
+- **DM Trace (`user-A`, Turn 95, `wake-001`):**
   - Pre-wrap `promptChars = 16,866` (`base = 14,728`, `snapshot = 1,622`); persisted `user/message = 17,042` chars (`55` sections documented in Chinese archive table).
   - Step 1 API usage: `cacheHit = 214,656`, `cacheMiss = 9,620`, `output = 521`, `totalTokens = 224,797`.
-- **Group Trace (`group:588475979`, Turn 38, `w_1794440688264_4`):**
+- **Group Trace (`group-A`, Turn 38, `wake-002`):**
   - Pre-wrap `promptChars = 12,490`; persisted `user/message = 12,641` chars.
   - Step 1 API usage: `cacheHit = 115,584`, `cacheMiss = 7,170`, `output = 304`, `totalTokens = 123,058`.
 - **Group Isolation Confirmed:** `memoryCardLine` restricts to `shared` slots (`503` chars vs DM `2,176`), while `memoryBookLine = 0` and private cross-session prompts are omitted.

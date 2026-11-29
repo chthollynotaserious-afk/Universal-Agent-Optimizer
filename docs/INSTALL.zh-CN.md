@@ -89,3 +89,45 @@ uao uninstall --profile uao-test --yes
 # 如需一并清理 UAO 生成的 Ledger/备份文件，必须显式传入二次确认参数
 uao uninstall --purge-data --confirm-purge --yes
 ```
+
+## 7. 接入你的 Agent 或 IDE（可直接复制）
+
+### 7.1 本地代理（任意 OpenAI / Anthropic 兼容客户端）
+
+```bash
+# 终端 1：启动代理（API Key 仍留在你自己的客户端里）
+uao proxy --upstream https://api.openai.com --provider openai --port 8787
+
+# 终端 2：打印可直接粘贴的片段（不落盘）
+uao print-config --client openai-compatible      # OPENAI_BASE_URL=http://127.0.0.1:8787/v1
+uao print-config --client claude-code --json     # ANTHROPIC_BASE_URL=http://127.0.0.1:8787（不带 /v1）
+uao print-config --client cursor                 # Models settings: "Override OpenAI Base URL" (menu location varies by version)
+uao print-config --client generic                # curl 示例 + /health
+```
+
+Claude Code 需用 `--upstream https://api.anthropic.com` 启动代理（对应 `POST /v1/messages`）。`uao setup --mode proxy --client <name>` 会打印同样的片段；加 `--write` 才会另存为 UAO 配置同目录下的 `client-<name>.snippet.txt`。绝不修改你的全局 Agent/IDE 配置。运行 `uao doctor --check-connectivity` 可检查上游是否可达，以及 shell 里的 `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` 是否绕过了代理。
+
+### 7.2 DSH Bundle
+
+```bash
+uao setup --mode dsh --profile uao-test --yes
+uao doctor --profile uao-test
+```
+
+### 7.3 代码库（Node.js）
+
+```bash
+npm install universal-agent-optimizer   # 发布到 npm 之后；此前请用：npm install --global .
+```
+
+```js
+import { UniversalAgentOptimizer } from 'universal-agent-optimizer';
+const optimizer = new UniversalAgentOptimizer();
+```
+
+## 8. 不支持什么
+
+- `role: 'user'` 消息里携带的工具输出**不会**被压缩（仅处理专门的 tool-result 消息/块）。
+- 多模态输入（图片、音频、文件）**未经验证**，请按透传处理。
+- UAO **不是网关路由**：不做模型路由、回退、负载均衡或多上游分发——一个代理进程只对应一个 `--upstream`。
+- Cursor 可能从其自有服务器调用模型，因此 `127.0.0.1` 代理在没有你自备隧道时可能不可达。

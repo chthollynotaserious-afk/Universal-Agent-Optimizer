@@ -10,18 +10,18 @@
 
 ## 一、144K 平均输入究竟由什么组成？
 
-综合 Turn 1 净上下文实测与主会话 `session-5d062d1c`（92 轮、7,733 条事件）拆解：
+综合 Turn 1 净上下文实测与主会话 `session-001`（92 轮、7,733 条事件）拆解：
 
 | 层级分类 | 估算 Token 占用 | 占 144K 平均输入比例 | 来源证据与实测体积 | 稳定性 / 可裁剪性 |
 |---|---:|---:|---|---|
 | **1. 工具 Schema 定义（124 个工具）** | **`~25,000–28,000`** | **`18%–20%`** | `request/header.tools` 实测 `124` 个工具共 **`80,122` 字符** | 极多死工具与跨场景越权暴露，可大幅裁剪 |
 | **2. DSH 基础 System Prompt (`dsh-persona` + 运行时说明)** | **`~4,500–5,500`** | **`3%–4%`** | `system/message` 实测 **`~14,569` 字符**；Turn 1 小白鼠会话（`qq-chat`）净底盘合计 **`29,374` Token** | 应保持纯静态，不得破坏前缀缓存 |
-| **3. 会话累积历史（核心膨胀源！）** | **`~105,000–125,000+`** | **`75%–80%`** | 主会话 `session-5d06` 截至 Turn 92：累计 `user/message` `1.69MB` + `tool/result` `1.36MB` + `assistant` `0.69MB`；即使经历 14 次 Compaction，仍长期卡在 `150k–210k` 底盘 | **第一大成本源！源于无会话轮转上限 + Compaction 参数失效 + 每轮重复往 history 塞 16KB static prompt** |
+| **3. 会话累积历史（核心膨胀源！）** | **`~105,000–125,000+`** | **`75%–80%`** | 主会话 `session-001` 截至 Turn 92：累计 `user/message` `1.69MB` + `tool/result` `1.36MB` + `assistant` `0.69MB`；即使经历 14 次 Compaction，仍长期卡在 `150k–210k` 底盘 | **第一大成本源！源于无会话轮转上限 + Compaction 参数失效 + 每轮重复往 history 塞 16KB static prompt** |
 | **4. 单次当前唤醒动态消息与记忆注入** | **`~3,500–5,500`** | **`2.5%–4%`** | `wakeSnapshot`（未读+最近消息）+ 记忆卡 + 黑话表 + 策略提示 | 其中 ~70% 为可静态化规则，动态部分实际不足 2k Token |
 
 ---
 
-## 二、124 个工具 Schema 的逐服务占用实测（来自 `session-5d06` 最新 `request/header`）
+## 二、124 个工具 Schema 的逐服务占用实测（来自 `session-001` 最新 `request/header`）
 
 | MCP / 内置源 | 工具数量 | Schema 字符数 | 估算 Token | 必要性审计 |
 |---|---:|---:|---:|---|
@@ -65,14 +65,14 @@
 查看 `qq-chat-v2/agent.cordis.yml:196-200`：
 - `thresholdRatio: 0.22`（`1,048,576 × 0.22 ≈ 230,686` Token 才触发一次 Compaction）
 - `retainRatio: 0.06`（约 `~63k` Token 原文强制保留 + 35k System/Tools + ~4k summary = 压缩后底盘依然高达 **~130k–155k**！）
-- `owner_5d06` 实测：`shadowedTokenCount` 每次仅清理 **`44,616 – 51,573` Token**。按每轮平均注入 `16.5k` 字符（~5k Tok）+ 12–47 步工具调用计算，**每 `3 ~ 7` 轮就会再次撞上 `0.22` 红线**：`London 2026-11-11` 单日这一条会话就触发了 **`11` 次** Compaction（全生命周期 `14` 次）！
-- **结论**：无界会话（`session-5d06` 跑到 Turn 92，`session-e70d` 跑到 Turn 37，`slang` 会话 `88k` Token 全年不重置）配合过高的压缩滞留底盘，直接把平均单次输入锁定在 **`141K–173K`**。
+- `session-001` 实测：`shadowedTokenCount` 每次仅清理 **`44,616 – 51,573` Token**。按每轮平均注入 `16.5k` 字符（~5k Tok）+ 12–47 步工具调用计算，**每 `3 ~ 7` 轮就会再次撞上 `0.22` 红线**：`London 2026-11-11` 单日这一条会话就触发了 **`11` 次** Compaction（全生命周期 `14` 次）！
+- **结论**：无界会话（`session-001` 跑到 Turn 92，`session-002` 跑到 Turn 37，`slang` 会话 `88k` Token 全年不重置）配合过高的压缩滞留底盘，直接把平均单次输入锁定在 **`141K–173K`**。
 
 ---
 
 ## 五、结合 本人 Agent 自测报告（`本人 Agent-上下文成本实测-20261111.md`）的交叉验证与源码勘误
 
-本人 Agent 在只读沙箱环境下读取 `context-telemetry-bridge.jsonl`（以她自身 `private:1587592535` Turn 92 为样本）完成了自我成本审计。将其结论与 Bridge 源码及 DSH `.v4.jsonl.zstd` 内部明细对齐，得出关键确认与三项深层技术勘误：
+本人 Agent 在只读沙箱环境下读取 `context-telemetry-bridge.jsonl`（以她自身 `user-A` Turn 92 为样本）完成了自我成本审计。将其结论与 Bridge 源码及 DSH `.v4.jsonl.zstd` 内部明细对齐，得出关键确认与三项深层技术勘误：
 
 ### 1. 完全吻合的实证（确认高优先级方向）
 - **单轮步进递增 + 大文件读取乘数效应**：Turn 92 共 `7` 步（`168,991 -> 175,398` 输入），第 4 步整份读取 `5,880` 字文件直接造成第 5 步 `cacheMiss` 跳升至 **`3,373`**，且这 `~3.4k` Token 从第 5 步起永久并入当轮及后续所有续跳的输入基数。
@@ -81,7 +81,7 @@
 ### 2. 受沙箱视角限制的三处源码级勘误与深层机理补全
 1. **「Bridge 1.6 万字 vs 会话 17.5 万 Token」并非割裂关系，而是微分与积分的因果关系（$\text{History}_{92} \approx \sum_{t=1}^{92} (\text{base}_t + \text{toolResult}_t)$）**：
    - 本人 Agent 看到单轮 `promptChars: 16,398`（其中 `base: 14,758`、`role: 4,692`）只占 `175,000` 总输入的十分之一，推断“剩下的十分之九不在 Bridge 里，而在会话本身”。
-   - 穿透 `.v4.jsonl.zstd` 实测可见：主会话 `session-5d06` 累积的 `1.69 MB` `user/message` 中，**超过 `80%–85%` 正是 Bridge 在过去 92 次唤醒里，每次把 `11.6k–14.8k` 字符的静态 `base`（`role` + `bili.briefBlock` + `stickerStrategy` + 规则）作为可变 `user/message` 追加进历史所攒下的存量！**
+   - 穿透 `.v4.jsonl.zstd` 实测可见：主会话 `session-001` 累积的 `1.69 MB` `user/message` 中，**超过 `80%–85%` 正是 Bridge 在过去 92 次唤醒里，每次把 `11.6k–14.8k` 字符的静态 `base`（`role` + `bili.briefBlock` + `stickerStrategy` + 规则）作为可变 `user/message` 追加进历史所攒下的存量！**
    - 更致命的是：因为 `base` 被拼在每轮新增 `user/message`（即变动历史的**最末端**），在每轮唤醒的第 1 步（`initial`），这 `~4,800` Token 静态规则由于前方历史前缀已变，**100% 触发高价 `Cache Miss`（Turn 92 Step 1 的 `9,375` 未命中即有约一半源于此）**；随后在同轮 Step 2..7 及后续所有轮次中作为历史底盘反复重算！
    - **推论**：如果只做“每 20 轮开新会话 (`Opt-1`)”而不剥离每轮 `user/message` 中的静态 `base` (`Opt-3`)，仅跑 20 轮仍会在历史中堆出 `20 × 14.8k ≈ 296 KB`（约 `90k+` Token）的重复规则！**`Opt-1`（控积分上限）与 `Opt-3`（砍每轮增量 80%）必须联合实施。**
 2. **`recentCount: 100` 并非“每次注入 100 条近期消息”**（重要源码勘误）：

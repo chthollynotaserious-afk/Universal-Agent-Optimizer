@@ -12,6 +12,9 @@ import http from 'node:http';
 import { UniversalAgentOptimizer } from '../core/optimizer.js';
 import { OpenAICompatibleAdapter } from '../adapters/openai-compatible.js';
 import { AnthropicAdapter } from '../adapters/anthropic.js';
+import { ratesAt } from '../core/model-prices.js';
+import { extractCacheUsage } from '../core/cache-guard.js';
+import { downgradeReasoning } from '../core/model-profile.js';
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
@@ -37,8 +40,9 @@ function sendJson(res, status, data) {
   res.end(body);
 }
 
-function extractUsageFromSseBuffer(buffer) {
+export function extractUsageFromSseBuffer(buffer) {
   let latestUsage = null;
+  let latestProvider = null;
   let latestModel = null;
   const lines = buffer.split(/\r?\n/);
   for (const line of lines) {
@@ -48,6 +52,8 @@ function extractUsageFromSseBuffer(buffer) {
     try {
       const parsed = JSON.parse(data);
       if (parsed.model) latestModel = parsed.model;
+      // OpenRouter puts the serving node in top-level `provider` (on the usage chunk); never guess.
+      if (typeof parsed.provider === 'string' && parsed.provider) latestProvider = parsed.provider;
       if (parsed.usage && typeof parsed.usage === 'object') {
         latestUsage = parsed.usage;
       } else if (parsed.message?.usage && typeof parsed.message.usage === 'object') {
@@ -57,7 +63,7 @@ function extractUsageFromSseBuffer(buffer) {
       // ignore partial or non-JSON SSE lines
     }
   }
-  return { usage: latestUsage, model: latestModel };
+  return { usage: latestUsage, model: latestModel, provider: latestProvider };
 }
 
 export function createProxyServer({
@@ -75,6 +81,37 @@ export function createProxyServer({
   const openaiAdapter = new OpenAICompatibleAdapter({ optimizer: activeOptimizer, provider });
   const anthropicAdapter = new AnthropicAdapter({ optimizer: activeOptimizer });
 
+  const billing = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0 };
+  const warnedModels = new Set();
+  const num = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0);
+
+  // Accumulate the upstream's own usage (ground truth), independent of UAO's estimates.
+  function recordBilling(usage, model) {
+    if (!usage || typeof usage !== 'object') return;
+    // single source of truth for provider cache fields (deepseek / openai / anthropic / responses)
+    const cu = extractCacheUsage(usage);
+    const cacheRead = cu ? cu.cached : 0;
+    billing.requests += 1;
+    billing.promptTokens += cu ? cu.input : (usage.prompt_tokens !== undefined
+      ? num(usage.prompt_tokens)
+      : num(usage.input_tokens) + num(usage.cache_creation_input_tokens));
+    billing.completionTokens += num(usage.completion_tokens ?? usage.output_tokens);
+    billing.cachedTokens += cacheRead;
+    billing.cost += num(usage.cost);
+
+    const key = String(model || '').trim();
+    if (key && !warnedModels.has(key)) {
+      try {
+        if (ratesAt(key).unknownModel) {
+          warnedModels.add(key);
+          process.stderr.write(`[uao] WARNING: unknown model "${key}" - no price entry, falling back to default rates; net savings may be inaccurate. Set UAO_PRICE_TABLE to inject prices.\n`);
+        }
+      } catch {
+        // strict mode or a bad price table: surfaced by the optimizer path, not here
+      }
+    }
+  }
+
   const server = http.createServer(async (req, res) => {
     const urlPath = (req.url || '/').split('?')[0];
 
@@ -83,7 +120,7 @@ export function createProxyServer({
     }
 
     if (req.method === 'GET' && urlPath === '/metrics') {
-      return sendJson(res, 200, { ok: true, metrics: activeOptimizer.getMetrics() });
+      return sendJson(res, 200, { ok: true, metrics: activeOptimizer.getMetrics(), billing: { ...billing } });
     }
 
     if (req.method === 'POST' && (urlPath === '/v1/chat/completions' || urlPath === '/v1/messages')) {
@@ -116,12 +153,24 @@ export function createProxyServer({
           ? AbortSignal.timeout(timeoutMs)
           : undefined;
 
-        const upstreamRes = await fetchImpl(`${upstream}${urlPath}`, {
+        const send = () => fetchImpl(`${upstream}${urlPath}`, {
           method: 'POST',
           headers: forwardHeaders,
           body: JSON.stringify(payload),
           ...(signal ? { signal } : {}),
         });
+        let upstreamRes = await send();
+        // output-first: provider rejected our reasoning.max_tokens -> retry once with reasoning.effort
+        if (upstreamRes.status === 400 && prepared?.outputControl && payload?.reasoning?.max_tokens !== undefined
+          && body?.reasoning?.max_tokens === undefined) {
+          const errText = await upstreamRes.clone().text().catch(() => '');
+          const fallback = /reasoning/i.test(errText)
+            ? downgradeReasoning(payload, prepared.outputControl.reasoningEffort || 'low') : null;
+          if (fallback) {
+            payload = fallback;
+            upstreamRes = await send();
+          }
+        }
 
         const contentType = upstreamRes.headers?.get?.('content-type') || 'application/json; charset=utf-8';
         const isSse = contentType.includes('text/event-stream');
@@ -148,10 +197,11 @@ export function createProxyServer({
           }
           res.end();
 
-          if (!reqPassthrough && upstreamRes.ok) {
-            const { usage, model } = extractUsageFromSseBuffer(sseText);
-            if (usage) {
-              await adapter.recordResponse(meta, { model: model || payload.model, usage }, prepared);
+          if (upstreamRes.ok) {
+            const { usage, model, provider: upstreamProvider } = extractUsageFromSseBuffer(sseText);
+            recordBilling(usage, model || payload.model);
+            if (usage && !reqPassthrough) {
+              await adapter.recordResponse(meta, { model: model || payload.model, usage, ...(upstreamProvider ? { provider: upstreamProvider } : {}) }, prepared);
             }
           }
           return;
@@ -165,6 +215,9 @@ export function createProxyServer({
           responseJson = null;
         }
 
+        if (upstreamRes.ok && responseJson) {
+          recordBilling(responseJson.usage ?? responseJson.message?.usage, responseJson.model || payload.model);
+        }
         if (!reqPassthrough && upstreamRes.ok && responseJson) {
           await adapter.recordResponse(meta, responseJson, prepared);
         }
