@@ -19,7 +19,7 @@ This review is based on the public types and runtime code of the locally install
 - `@deepseek-ai/dsh-agent/lib/types/runtime-types.d.ts`: `agent/pre-step` is defined around lines 294–310 as a reject/enter waterfall; around lines 268–271 it states that a rejected claimed message is not re-emitted. `@deepseek-ai/dsh-llm/lib/types/message.d.ts` around lines 95–108 and 143–146 defines extensible producer sources, but has no UAO priority or identity fields.
 - `@deepseek-ai/dsh-agent/lib/types/runtime-types.d.ts` around lines 139–157: Agent exposes read-only `session`, `inbox`, `send()`, and `cancel()`.
 - `@deepseek-ai/dsh-session/lib/types/index.d.ts` around lines 26–70: the `sessions` service, the `session/event` and awaited `session/flush` events; around lines 371–483 the `SessionStore` docs state that persistence is attached by a lifecycle writer and that `flush(session)` is the only durability checkpoint entry.
-- `@deepseek-ai/dsh-tools/lib/types/index.d.ts` around lines 94–102, 527–656, 691–712: the public contracts `tools/change` and `ToolRuntime.restrict/guard/schemas`. UAO's compatibility matrix currently marks DSH invocation as Planned, session rotation as Partial, and ACL as Planned.
+- `@deepseek-ai/dsh-tools/lib/types/index.d.ts` around lines 94–102, 527–656, 691–712: the public contracts `tools/change` and `ToolRuntime.restrict/guard/schemas`. UAO's compatibility matrix currently marks DSH invocation as Planned, session rotation as Partial, and ACL as Planned: see [docs/COMPATIBILITY.md](./COMPATIBILITY.md) (Chinese: [docs/COMPATIBILITY.zh-CN.md](./COMPATIBILITY.zh-CN.md)), lines 16–18.
 
 ## Current Actionable Conclusion
 

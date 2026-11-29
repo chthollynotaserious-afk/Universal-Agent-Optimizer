@@ -19,7 +19,7 @@
 - `@deepseek-ai/dsh-agent/lib/types/runtime-types.d.ts`：`agent/pre-step` 在约 294–310 行定义 reject/enter waterfall；约 268–271 行说明拒绝的 claimed message 不会重新发出。`@deepseek-ai/dsh-llm/lib/types/message.d.ts` 约 95–108、143–146 行定义可扩展 producer source，但没有 UAO 的 priority/身份字段。
 - `@deepseek-ai/dsh-agent/lib/types/runtime-types.d.ts` 约 139–157 行：Agent 暴露只读 `session`、`inbox`、`send()` 与 `cancel()`。
 - `@deepseek-ai/dsh-session/lib/types/index.d.ts` 约 26–70 行：`sessions` 服务、`session/event` 与 awaited `session/flush` 事件；约 371–483 行的 `SessionStore` 文档说明持久化由 lifecycle writer 挂接，`flush(session)` 是唯一 durability checkpoint 入口。
-- `@deepseek-ai/dsh-tools/lib/types/index.d.ts` 约 94–102、527–656、691–712 行：`tools/change`、`ToolRuntime.restrict/guard/schemas` 公共契约。UAO 兼容矩阵目前也把 DSH 的 invocation 标为 Planned、session rotation 标为 Partial、ACL 标为 Planned：`COMPATIBILITY.md` 16–18 行。
+- `@deepseek-ai/dsh-tools/lib/types/index.d.ts` 约 94–102、527–656、691–712 行：`tools/change`、`ToolRuntime.restrict/guard/schemas` 公共契约。UAO 兼容矩阵目前也把 DSH 的 invocation 标为 Planned、session rotation 标为 Partial、ACL 标为 Planned：见 [docs/COMPATIBILITY.zh-CN.md](./COMPATIBILITY.zh-CN.md)（英文版 [docs/COMPATIBILITY.md](./COMPATIBILITY.md)）第 16–18 行。
 
 ## 当前可执行结论
 
