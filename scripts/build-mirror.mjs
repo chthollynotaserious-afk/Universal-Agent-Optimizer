@@ -4,10 +4,40 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const MIRROR = path.join(ROOT, 'mirror');
+// UAO_MIRROR_DIR redirects the output (used to dry-build into a temp dir); default is <repo>/mirror.
+const MIRROR = process.env.UAO_MIRROR_DIR ? path.resolve(process.env.UAO_MIRROR_DIR) : path.join(ROOT, 'mirror');
+const { signManifest, trustedKeyIdFor, verifyManifestSignature } = await import(pathToFileURL(path.join(ROOT, 'src', 'cli', 'update.js')).href);
+
+// Fail closed BEFORE packing anything: this script never emits an unsigned manifest.
+function loadSigningKey() {
+  const keyFile = process.env.UAO_UPDATE_SIGNING_KEY;
+  if (!keyFile) {
+    console.error('REFUSING TO BUILD: UAO_UPDATE_SIGNING_KEY is not set. Unsigned manifests are never produced (point it at the Ed25519 PKCS#8 PEM kept OUTSIDE the repo).');
+    process.exit(2);
+  }
+  const resolved = path.resolve(keyFile);
+  const rel = path.relative(ROOT, resolved);
+  if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+    console.error(`REFUSING TO BUILD: signing key ${resolved} is inside the repository. Keep the private key outside the repo.`);
+    process.exit(2);
+  }
+  let pem;
+  try { pem = fs.readFileSync(resolved, 'utf8'); } catch (error) {
+    console.error(`REFUSING TO BUILD: cannot read signing key (${error.code || error.name}).`);
+    process.exit(2);
+  }
+  let keyId = null;
+  try { keyId = trustedKeyIdFor(pem); } catch { /* handled below */ }
+  if (!keyId) {
+    console.error('REFUSING TO BUILD: the signing key is not valid Ed25519 PEM, or its public key is not in TRUSTED_UPDATE_KEYS (src/cli/update-sources.js).');
+    process.exit(2);
+  }
+  return { pem, keyId };
+}
+const SIGNING = loadSigningKey();
 
 function runNpm(args, cwd, env) {
   let command = 'npm';
@@ -113,10 +143,13 @@ try {
     releasedAt: releasedAtFor(packageFile),
     tarball: archiveName,
     sha256: fileSha256(archiveTarget),
+    size: fs.statSync(archiveTarget).size,
     minVersion: pkg.version,
     notes: process.env.UAO_RELEASE_NOTES || `Mirror package for ${pkg.version}.`,
   };
-  fs.writeFileSync(path.join(staged, 'update.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  const signed = signManifest(manifest, SIGNING.pem, SIGNING.keyId);
+  verifyManifestSignature(signed); // self-check against the hard-coded trust root before writing anything
+  fs.writeFileSync(path.join(staged, 'update.json'), `${JSON.stringify(signed, null, 2)}\n`, 'utf8');
   fs.writeFileSync(path.join(staged, 'SHA256SUMS'), `${manifest.sha256}  ${archiveName}\n`, 'utf8');
 
   if (fs.existsSync(MIRROR) && sameDirectoryContents(staged, MIRROR)) {

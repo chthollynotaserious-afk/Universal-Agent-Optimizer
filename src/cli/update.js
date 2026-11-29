@@ -3,10 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { getUpdateSources } from './update-sources.js';
+import { getUpdateSources, TRUSTED_UPDATE_KEYS } from './update-sources.js';
 import { t } from './i18n.js';
 
 const PACKAGE_NAME = 'universal-agent-optimizer';
+const MAX_ARCHIVE_BYTES = 200 * 1024 * 1024;
 
 export function parseSemver(value) {
   const match = String(value ?? '').trim().match(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/);
@@ -43,9 +44,64 @@ export function compareSemver(a, b) {
   return 0;
 }
 
+/** Canonical JSON: keys sorted recursively, no whitespace, UTF-8 when encoded. `sig` is excluded by callers. */
+export function canonicalJson(value) {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return JSON.stringify(value);
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new Error('Cannot canonicalize a non-finite number.');
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item === undefined ? null : item)).join(',')}]`;
+  if (typeof value === 'object') {
+    const keys = Object.keys(value).filter((key) => value[key] !== undefined).sort();
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
+  }
+  throw new Error(`Cannot canonicalize value of type ${typeof value}.`);
+}
+
+function signedPayload(manifest) {
+  const { sig: _sig, ...rest } = manifest;
+  return Buffer.from(canonicalJson(rest), 'utf8');
+}
+
+/** Build side: adds `keyId` and `sig` (base64 Ed25519 over the canonical manifest without `sig`). */
+export function signManifest(manifest, privateKeyPem, keyId) {
+  if (!keyId || typeof keyId !== 'string') throw new Error('signManifest requires a keyId.');
+  const body = { ...manifest, keyId };
+  delete body.sig;
+  const sig = crypto.sign(null, signedPayload(body), crypto.createPrivateKey(privateKeyPem)).toString('base64');
+  return { ...body, sig };
+}
+
+/** Finds the trusted keyId whose public key matches a private key (used by the build script). */
+export function trustedKeyIdFor(privateKeyPem, trustedKeys = TRUSTED_UPDATE_KEYS) {
+  const spki = crypto.createPublicKey(crypto.createPrivateKey(privateKeyPem)).export({ type: 'spki', format: 'der' }).toString('base64');
+  return Object.keys(trustedKeys).find((id) => trustedKeys[id] === spki) || null;
+}
+
+/**
+ * Trust gate. Runs BEFORE any manifest field (tarball/sha256/size) is used. Throws on anything but a
+ * valid signature by a currently-trusted key. Unsigned manifests are always rejected.
+ */
+export function verifyManifestSignature(manifest, { trustedKeys = TRUSTED_UPDATE_KEYS } = {}) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new Error('Update manifest must be a JSON object.');
+  if (typeof manifest.sig !== 'string' || manifest.sig === '') throw new Error('Update manifest is unsigned (missing "sig"); refusing to use it.');
+  if (typeof manifest.keyId !== 'string' || !Object.prototype.hasOwnProperty.call(trustedKeys, manifest.keyId)) {
+    throw new Error(`Update manifest is signed with an unknown or revoked keyId "${String(manifest.keyId)}"; refusing to use it.`);
+  }
+  let ok = false;
+  try {
+    const key = crypto.createPublicKey({ key: Buffer.from(trustedKeys[manifest.keyId], 'base64'), format: 'der', type: 'spki' });
+    const sig = Buffer.from(manifest.sig, 'base64');
+    ok = sig.length === 64 && crypto.verify(null, signedPayload(manifest), key, sig);
+  } catch { ok = false; }
+  if (!ok) throw new Error('Update manifest signature verification failed; refusing to use it.');
+  return manifest;
+}
+
 export function validateUpdateManifest(input, { channel, expectedName = PACKAGE_NAME } = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Update manifest must be a JSON object.');
-  const required = ['name', 'channel', 'version', 'releasedAt', 'tarball', 'sha256', 'minVersion', 'notes'];
+  const required = ['name', 'channel', 'version', 'releasedAt', 'tarball', 'sha256', 'size', 'minVersion', 'notes'];
   for (const key of required) {
     if (!(key in input)) throw new Error(`Update manifest is missing required field "${key}".`);
   }
@@ -58,24 +114,34 @@ export function validateUpdateManifest(input, { channel, expectedName = PACKAGE_
   if (!Number.isFinite(Date.parse(input.releasedAt))) throw new Error('Update manifest releasedAt must be an ISO date.');
   if (typeof input.tarball !== 'string' || input.tarball.trim() === '') throw new Error('Update manifest tarball must be a non-empty URL or relative path.');
   if (!/^[a-f0-9]{64}$/i.test(input.sha256)) throw new Error('Update manifest sha256 must contain 64 hexadecimal characters.');
+  if (!Number.isSafeInteger(input.size) || input.size <= 0 || input.size > MAX_ARCHIVE_BYTES) {
+    throw new Error(`Update manifest size must be a positive integer of at most ${MAX_ARCHIVE_BYTES} bytes.`);
+  }
   if (!(typeof input.notes === 'string' || (Array.isArray(input.notes) && input.notes.every((line) => typeof line === 'string')))) {
     throw new Error('Update manifest notes must be a string or an array of strings.');
   }
   return { ...input, sha256: input.sha256.toLowerCase() };
 }
 
-async function fetchSourceManifest(source, { channel, fetchImpl }) {
+// Order is fixed: download -> verify signature -> only then read/validate fields (tarball/sha256/size) -> downgrade gate.
+async function fetchSourceManifest(source, { channel, fetchImpl, trustedKeys = TRUSTED_UPDATE_KEYS, localVersion, allowDowngrade = false }) {
   const response = await fetchImpl(source.manifestUrl, { signal: AbortSignal.timeout(10000) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return validateUpdateManifest(await response.json(), { channel });
+  const raw = await response.json();
+  verifyManifestSignature(raw, { trustedKeys });
+  const manifest = validateUpdateManifest(raw, { channel });
+  if (localVersion && compareSemver(manifest.version, localVersion) < 0 && !allowDowngrade) {
+    throw new Error(`Refusing downgrade: manifest version ${manifest.version} is older than installed ${localVersion} (use --allow-downgrade to override).`);
+  }
+  return manifest;
 }
 
-async function fetchManifestFromSources({ sources, channel, fetchImpl, offline }) {
+async function fetchManifestFromSources({ sources, channel, fetchImpl, offline, trustedKeys, localVersion, allowDowngrade }) {
   if (offline) throw new Error('Network access is disabled (UAO_UPDATE_OFFLINE=1); update check could not contact the configured sources.');
   const failures = [];
   for (const source of sources) {
     try {
-      const manifest = await fetchSourceManifest(source, { channel, fetchImpl });
+      const manifest = await fetchSourceManifest(source, { channel, fetchImpl, trustedKeys, localVersion, allowDowngrade });
       return { manifest, source };
     } catch (error) {
       failures.push(`${source.name}: ${String(error?.message || error)}`);
@@ -90,9 +156,11 @@ export async function checkForUpdate({
   sources = getUpdateSources(),
   fetchImpl = globalThis.fetch,
   offline = process.env.UAO_UPDATE_OFFLINE === '1',
+  trustedKeys = TRUSTED_UPDATE_KEYS,
+  allowDowngrade = false,
 } = {}) {
   if (!['alpha', 'stable'].includes(channel)) throw new Error(`Invalid channel "${channel}"; choose alpha or stable.`);
-  const { manifest, source } = await fetchManifestFromSources({ sources, channel, fetchImpl, offline });
+  const { manifest, source } = await fetchManifestFromSources({ sources, channel, fetchImpl, offline, trustedKeys, localVersion, allowDowngrade });
   if (compareSemver(localVersion, manifest.version) < 0 && compareSemver(localVersion, manifest.minVersion) < 0) {
     throw new Error(`This installation (${localVersion}) is older than the minimum supported version (${manifest.minVersion}); update through an intermediate release.`);
   }
@@ -100,7 +168,7 @@ export async function checkForUpdate({
     localVersion,
     remoteVersion: manifest.version,
     channel,
-    available: compareSemver(manifest.version, localVersion) > 0,
+    available: allowDowngrade ? compareSemver(manifest.version, localVersion) !== 0 : compareSemver(manifest.version, localVersion) > 0,
     notes: Array.isArray(manifest.notes) ? manifest.notes.join('\n') : manifest.notes,
     manifest,
     source,
@@ -117,6 +185,14 @@ export function verifySha256(buffer, expected) {
     throw new Error(`Update archive SHA-256 mismatch: expected ${expected}, got ${actual}. Installation was not changed.`);
   }
   return actual;
+}
+
+/** Size first (cheap), then SHA-256. Both come from the SIGNED manifest. */
+export function verifyArchive(buffer, manifest) {
+  if (buffer.length !== manifest.size) {
+    throw new Error(`Update archive size mismatch: expected ${manifest.size} bytes, got ${buffer.length}. Installation was not changed.`);
+  }
+  return verifySha256(buffer, manifest.sha256);
 }
 
 export function detectInstallType(root) {
@@ -139,11 +215,36 @@ function archivePathFromManifest(manifest, manifestUrl) {
 }
 
 async function downloadArchive(manifest, source, fetchImpl) {
+  if (!Number.isSafeInteger(manifest?.size) || manifest.size <= 0 || manifest.size > MAX_ARCHIVE_BYTES) {
+    throw new Error(`Update archive size must be a positive integer of at most ${MAX_ARCHIVE_BYTES} bytes.`);
+  }
   const url = archivePathFromManifest(manifest, source.manifestUrl);
   const response = await fetchImpl(url, { signal: AbortSignal.timeout(30000) });
   if (!response.ok) throw new Error(`Could not download update archive from ${url.href}: HTTP ${response.status}.`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  verifySha256(bytes, manifest.sha256);
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('Update archive response does not provide a readable stream; refusing an unbounded download.');
+  const chunks = [];
+  let received = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!(value instanceof Uint8Array)) {
+        await reader.cancel().catch(() => {});
+        throw new Error('Update archive stream returned a non-byte chunk; refusing to continue.');
+      }
+      received += value.byteLength;
+      if (received > manifest.size || received > MAX_ARCHIVE_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`Update archive exceeds its signed size limit of ${manifest.size} bytes; installation was not changed.`);
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = Buffer.concat(chunks, received);
+  verifyArchive(bytes, manifest);
   return bytes;
 }
 
@@ -180,7 +281,7 @@ function validateTarMembers(archiveFile, listMembers = (file) => runTar(['-tzf',
 }
 
 export function installArchive(root, manifest, bytes, { unpack = runTar, listMembers } = {}) {
-  verifySha256(bytes, manifest.sha256);
+  verifyArchive(bytes, manifest);
   const parent = path.dirname(root);
   const work = fs.mkdtempSync(path.join(parent, '.uao-update-'));
   const archiveFile = path.join(work, 'update.tgz');
@@ -234,7 +335,7 @@ export async function performUpdate({
   archiveBytes,
 } = {}) {
   const bytes = archiveBytes ? Buffer.from(archiveBytes) : await downloadArchive(manifest, source, fetchImpl);
-  verifySha256(bytes, manifest.sha256);
+  verifyArchive(bytes, manifest);
   const installType = detectInstallType(root);
   if (installType === 'git') installGit(root, commandRunner);
   else archiveInstaller(root, manifest, bytes);
@@ -253,7 +354,9 @@ export async function runUpdateCommand(flags, { io, localVersion, root, dependen
     return { code: 1, error };
   }
   try {
-    const result = await checkForUpdate({ localVersion, channel, ...dependencies });
+    const allowDowngrade = Boolean(flags['allow-downgrade']);
+    const trustedKeys = dependencies.trustedKeys || TRUSTED_UPDATE_KEYS;
+    const result = await checkForUpdate({ localVersion, channel, ...dependencies, trustedKeys, allowDowngrade });
     const lines = [
       t(lang, `Local version: ${result.localVersion}`, `本地版本：${result.localVersion}`),
       t(lang, `Remote ${channel} version: ${result.remoteVersion}`, `远端 ${channel} 版本：${result.remoteVersion}`),
@@ -279,8 +382,9 @@ export async function runUpdateCommand(flags, { io, localVersion, root, dependen
       try {
         const manifest = source.manifestUrl === result.source.manifestUrl
           ? result.manifest
-          : await fetchSourceManifest(source, { channel, fetchImpl: dependencies.fetchImpl || globalThis.fetch });
-        if (compareSemver(manifest.version, localVersion) <= 0) throw new Error(`source has no newer ${channel} release`);
+          : await fetchSourceManifest(source, { channel, fetchImpl: dependencies.fetchImpl || globalThis.fetch, trustedKeys, localVersion, allowDowngrade });
+        const order = compareSemver(manifest.version, localVersion);
+        if (order === 0 || (order < 0 && !allowDowngrade)) throw new Error(`source has no newer ${channel} release`);
         const bytes = await downloadArchive(manifest, source, dependencies.fetchImpl || globalThis.fetch);
         artifact = { manifest, source, bytes };
         break;
