@@ -5,7 +5,7 @@
 **An open-source optimization middleware for long-running AI agents.**
 
 > **Status:** `v2.0.0-alpha.2` (`Universal Agent Optimizer`, evolved from `agent-token-optimizer (v1)`).
-> Zero-dependency Node.js (`>=20.0.0`) ESM runtime + TypeScript declarations (`types/index.d.ts`) + CLI (`uao`) + zero-dependency Python HTTP proxy client (`python/uao_client.py`). Fully backward-compatible with all v1 legacy `src/*.js` modules.
+> Zero-dependency Node.js (`>=20.0.0`) ESM runtime + TypeScript declarations (`types/index.d.ts`) + CLI (`uao`) + zero-dependency Python HTTP proxy client (`python/uao_client.py`). fully backward-compatible with all v1 legacy `src/*.js` modules.
 
 Universal Agent Optimizer lowers real API spend, invalid model wakeups, tool bloat, and long-session context inflation for stateful, long-running agents — **without sacrificing task success, breaking KV-cache prefix hits, bypassing tool ACLs, or losing critical memory during session rotation.**
 
@@ -21,42 +21,84 @@ Volume first, because it is the column that does not move with the provider's ca
 below has n≥2 on a 7-turn protocol; "volume" is the same tokens priced at the cache-miss rate, so a
 provider-side cache wobble cannot masquerade as a saving.
 
+> **Source and conditions of the 22-model table below:** 7-turn protocol, n=2–5 per arm, run through OpenRouter with **no provider lock** (routing drifts, so parts of the bill column reflect cache luck); that batch recorded no git rev per row. None of the old numbers were deleted — for the adequately sampled models, these conclusions are superseded by the Stage 2 section below. Full reconciliation: [RUN-REPORT.md](./RUN-REPORT.md).
+
 | Model | Volume ↓ | Bill ↓ | n (base/UAO) | Notes |
 |---|---:|---:|---:|---|
-| `deepseek-v4-pro` | −27.3 % | **−56.9 %** | 3/3 | bill wins, volume only −27 %; high variance — one UAO run cost 3× the other two, dropping it gives −75 %, so read the range as −57 %…−75 % |
-| `glm-5.3` | −2.7 % | −39.7 % | 2/2 | almost all of the win is cache survival |
-| `claude-haiku-5.5` | −39.5 % | −32.5 % | 2/2 | |
-| `seed-2-1-turbo` | −38.1 % | −32.3 % | 3/3 | |
-| `gemini-3.8-flash` | −31.0 % | −32.0 % | 2/2 | |
-| `gpt-6.1-sol` | −40.0 % | −31.3 % | 2/2 | |
-| `claude-opus-5.5` | −45.6 % | −29.7 % | 2/2 | |
-| `claude-sonnet-5.5` | −42.4 % | −29.3 % | 2/2 | |
-| `kimi-k3` | −35.9 % | −26.0 % | 2/2 | |
-| `mistral-small-2603` | −36.0 % | −18.2 % | 3/3 | |
-| `muse-ember` | −52.7 % | −16.8 % | 2/2 | biggest volume cut, mid-pack on bill |
-| `grok-4.7` | −35.7 % | −15.4 % | 2/2 | |
-| `gpt-6-luna` | −24.7 % | −14.1 % | 5/5 | |
-| `muse-wonder` | −39.3 % | −12.7 % | 2/2 | |
-| `mimo-v2.6-pro-ultraspeed` | −35.5 % | −11.1 % | 2/2 | |
-| `qwen4-max` | −24.1 % | −10.1 % | 2/2 | |
-| `hy4-preview` | −47.5 % | −9.6 % | 2/2 | volume cut thrown away by cache loss |
-| `gemini-4-hydrogen` | −6.1 % | −6.4 % | 3/2 | cache-protect guard: both columns near zero |
-| `grok-4.3` | ⚠ +8.2 % | −6.4 % | 2/2 | volume regression, bill still down |
+| `deepseek-v4-pro` | -27.3 % | **-56.9 %** | 3/3 | bill wins, volume only -27 %; high variance — one UAO run cost 3× the other two, dropping it gives -75 %, so read the range as -57 %…-75 % |
+| `glm-5.3` | -2.7 % | -39.7 % | 2/2 | almost all of the win is cache survival |
+| `claude-haiku-5.5` | -39.5 % | -32.5 % | 2/2 | |
+| `seed-2-1-turbo` | -38.1 % | -32.3 % | 3/3 | |
+| `gemini-3.8-flash` | -31.0 % | -32.0 % | 2/2 | |
+| `gpt-6.1-sol` | -40.0 % | -31.3 % | 2/2 | |
+| `claude-opus-5.5` | -45.6 % | -29.7 % | 2/2 | |
+| `claude-sonnet-5.5` | -42.4 % | -29.3 % | 2/2 | |
+| `kimi-k3` | -35.9 % | -26.0 % | 2/2 | |
+| `mistral-small-2603` | -36.0 % | -18.2 % | 3/3 | |
+| `muse-ember` | -52.7 % | -16.8 % | 2/2 | biggest volume cut, mid-pack on bill |
+| `grok-4.7` | -35.7 % | -15.4 % | 2/2 | |
+| `gpt-6-luna` | -24.7 % | -14.1 % | 5/5 | |
+| `muse-wonder` | -39.3 % | -12.7 % | 2/2 | |
+| `mimo-v2.6-pro-ultraspeed` | -35.5 % | -11.1 % | 2/2 | |
+| `qwen4-max` | -24.1 % | -10.1 % | 2/2 | |
+| `hy4-preview` | -47.5 % | -9.6 % | 2/2 | volume cut thrown away by cache loss |
+| `gemini-4-hydrogen` | -6.1 % | -6.4 % | 3/2 | cache-protect guard: both columns near zero |
+| `grok-4.3` | ⚠ +8.2 % | -6.4 % | 2/2 | volume regression, bill still down |
 | `mimo-v2.6-flash` | ⚠ +4.2 % | ⚠ +1.5 % | 2/2 | both columns up |
 | `hy4-flash` | ⚠ +6.7 % | ⚠ +16.4 % | 3/3 | both columns up, worst bill |
-| `deepseek-v4.1-flash` (before our fix) | −33.9 % | ⚠ **+81.0 %** | 2/2 | see below |
-| **median of 22 models** | **−35.6 %** | **−16.1 %** | | 19 of 22 cut volume, 19 cut the bill, 18 do both |
+| `deepseek-v4.1-flash` (before our fix) | -33.9 % | ⚠ **+81.0 %** | 2/2 | see below |
+| **per-model median of 22 models** | **-35.6 %** | **-16.1 %** | | 19 of 22 cut volume, 19 cut the bill, 18 do both |
+
+The -16.1 % printed in the table above is the per-model bill median across the 22 models; the -16.1 % in the Stage 2 section below is the pooled sum over all 528 rows — the same number, different calibers, different data.
 
 End-to-end, on a QQ-bot-shaped workload (12 turns, one provider locked):
 
 | Arm | n | Mean bill / run | Volume ↓ |
 |---|---:|---:|---:|
 | baseline | 3 | $0.01235 | — |
-| UAO | 4 | $0.00738 | −26.4 % |
-| serialize-then-slim ceiling | 2 | $0.00716 | −38.6 % |
+| UAO | 4 | $0.00738 | -26.4 % |
+| serialize-then-slim ceiling | 2 | $0.00716 | -38.6 % |
 
-That is a −40.2 % bill against a −42.0 % ceiling: **UAO sits *on* the ceiling, it does not beat it.**
+That is a -40.2 % bill against a -42.0 % ceiling: **UAO sits *on* the ceiling, it does not beat it.**
 Anyone who quotes a bigger number is quoting the cache, not the optimizer.
+
+## Stage 2 (2026-11-29): full 528-row controlled run
+
+**Conditions:** 22 models × n=12 × two arms, via OpenRouter, **no provider lock**; code state rev `c71fd28` + one uncommitted harness diff; 528/528 rows in ~8.5 hours, fail=0, 429=0; total spend $16.8211; valid rows (`turns===7 && !truncated && !fail && !invalid`) baseline 186 / treatment 182. Full method and audit: [RUN-REPORT.md](./RUN-REPORT.md).
+
+**Headline — the 10 models with ≥12 valid rows in both arms: volume +0.3% / bill +0.4% (10 models, 12 valid rows per arm; median of the per-model deltas; per-model values in the table below and Table A of [RUN-REPORT.md](./RUN-REPORT.md)) — essentially flat.** The previously printed -0.2% / +0.9% contradicted the run report’s own Table A and is corrected. The previously reported -35.6% volume median did not reproduce this round.
+
+> **PROVENANCE (2026-11-29):** the original results/run.jsonl was overwritten by a `--dry-run` and lost on 2026-11-29; the numbers here were cross-checked against the 528 per-row records in the run log stage2b-run.out.log.
+> The all-rows -16.1% recomputes from the log; the 19-model -13.0% / -6.6% pair depends on the turns==7 filter, is not recomputable (same-caliber log values: -10.3% / -5.3%), and is kept only as the audited record.
+> Recomputable / not-recomputable inventory: [docs/SALVAGE-RECAPTURE.md](./docs/SALVAGE-RECAPTURE.md).
+
+Per model (volume = non-cached input tokens, bill = USD; b/t = valid rows per arm):
+
+| Model | b/t | volume Δ | bill Δ |
+|---|---|---:|---:|
+| anthropic/claude-haiku-5.5 | 12/12 | -0.3% | +0.6% |
+| deepseek/deepseek-v4.1-flash | 12/12 | -11.9% | -6.0% |
+| meta/muse-ember | 12/12 | +47.9% | +22.4% |
+| meta/muse-wonder | 12/12 | +22.1% | +8.8% |
+| openai/gpt-6-luna | 12/12 | +0.6% | +3.9% |
+| openai/gpt-6.1-sol | 12/12 | +0.1% | +0.1% |
+| qwen/qwen4-max | 12/12 | -25.3% | -10.5% |
+| x-ai/grok-4.3 | 12/12 | -6.2% | -0.8% |
+| x-ai/grok-4.7 | 12/12 | +0.6% | -1.0% |
+| z-ai/glm-5.3 | 12/12 | +3.8% | +22.4% |
+
+Into no conclusion: `tencent/hy4-flash` and `tencent/hy4-preview` (0 valid rows per arm; reasoning consumed the max_tokens=700 cap and nearly every row was truncated), `deepseek/deepseek-v4-pro` (0 valid baseline rows). Exploratory numbers, never headline: pooled across all 528 rows bill -16.1% (recomputable from the log — this is the pooled sum over 528 rows, not the per-model median of 22 models above); medians over the 19 comparable models volume -13.0% / bill -6.6% — exploratory: the original 528-row data is lost and cannot be recomputed, and the run log on the same trunc=n caliber yields only -10.3% / -5.3%.
+
+
+### Limitations (this run)
+
+1. Truncation is asymmetric between arms — treatment 19.7%, baseline 17.4% (run-log caliber; the previously printed 22%/15% cannot be derived from any surviving evidence and are withdrawn) — and can bias the comparison either way.
+2. Truncated outputs are shorter, which deflates the treatment arm’s actual generation and bill; its savings may be overstated.
+3. OpenRouter routes across providers between requests; price and cache behavior follow the route, so the A/B deltas cannot all be attributed to UAO.
+4. The `correctness` field is unreliable; no task-accuracy conclusions are drawn from it.
+5. The `no_thinking` metadata was written unconditionally this run, so its real effect cannot be proven from it (the code was fixed after the run; the existing 528 rows are unchanged).
+
+**The conclusion, in one sentence:** savings depend on binding a provider; in environments where routing is not controllable, the benefit cannot be measured.
 
 ## Install in three commands
 
@@ -81,7 +123,7 @@ node bin/uao.js doctor                                # what is wired, what is n
 
 - **High prefix-cache hit rate.** If the provider serves ~99 % of the prompt from cache, editing earlier messages turns 50× cheaper cache reads into expensive misses. UAO now *freezes* such sessions (`cacheGuards`) instead of compressing them: the honest outcome is "no loss, no gain".
 - **Small prompts near the cache threshold.** Below the vendor's minimum cacheable prefix, compression and caching are mutually exclusive. UAO chooses the cache.
-- **One huge JSON dump that contains facts.** Blind head/tail slicing loses information. Measured: bill −32.9 % while the buried `TRACE_ID` probe went from **1/1 (baseline) to 0/1 (optimized)**. Fixed in `f429f48` — structured payloads are never sliced, IDs are preserved verbatim, and any truncation is labelled `MIDDLE OMITTED: N chars (this is NOT the full output)`. Re-measurement pending; until then treat this row as `pending`.
+- **One huge JSON dump that contains facts.** Blind head/tail slicing loses information. Measured: bill -32.9 % while the buried `TRACE_ID` probe went from **1/1 (baseline) to 0/1 (optimized)**. Fixed in `f429f48` — structured payloads are never sliced, IDs are preserved verbatim, and any truncation is labelled `MIDDLE OMITTED: N chars (this is NOT the full output)`. Re-measurement pending; until then treat this row as `pending`.
 - **Reducing tokens is not the goal.** A 40 % token cut can produce a 5 % bill cut, or a bill *increase*, when it damages the prefix cache.
 
 ## The same model can have two price sheets
@@ -117,6 +159,10 @@ protection hints — and the day a provider ships one, this layer collapses into
 then, the decision needs something that sees both the message list and the price table, which is what
 [`src/core/cache-economics.js`](./src/core/cache-economics.js) and the tool-output retention store are.
 
+## How to read the results
+
+The three sets of numbers answer three different questions, and the only difference is the conditions: the QQ-bot batch (12 turns, **one Baidu node locked**, rev `ade168e`, n=3/4/2 → bill -40.2%, volume -26.4%) shows what UAO does when the route is fixed; the Stage 2 batch (528 rows, OpenRouter, **no lock**) shows what happens when routing drifts (adequately-sampled headline: volume +0.3% / bill +0.4%, the median of the Table-A per-model deltas); the pooled all-528-row bill -16.1% is appendix-level evidence only, because truncation is asymmetric between the arms. The three do not contradict each other: UAO’s benefit rides the cache-pricing path, and a route change removes that path — Stage 2 measured “no visible saving there”, not “the saving was disproven”. Full reconciliation: [RUN-REPORT.md](./RUN-REPORT.md).
+
 ## Limitations (honest boundaries)
 
 - Works **only on `role:"tool"` outputs.** `role:"user"` messages are never touched.
@@ -125,12 +171,12 @@ then, the decision needs something that sees both the message list and the price
 - Provider-based pricing needs the upstream to report `provider`; streaming paths only see it when the upstream includes it in the usage chunk.
 - The compaction ledger is in-memory and bounded: after a restart or eviction a session may pay one prefix rebuild.
 - Multimodal content is not verified.
-- Measurement basis is n=1–3 directional runs. Not statistical significance.
+- Measurement basis: the 22-model and QQ-bot batches are n=1–5 directional runs, not statistical significance; Stage 2 reached n=12 per arm, and its own limitations are listed in its section above.
 
 ## License (MIT) — what you may and may not do
 
 **You may:** use it commercially, modify it, deploy it privately, redistribute it, embed it in a closed-source product. Keep the copyright notice and `LICENSE`.
-**You may not:** claim the author endorses your product; advertise "−50 %" as a guarantee for any model or workload; remove `LICENSE` and claim authorship; present our measurements as results for *your* workload without re-measuring.
+**You may not:** claim the author endorses your product; advertise "-50 %" as a guarantee for any model or workload; remove `LICENSE` and claim authorship; present our measurements as results for *your* workload without re-measuring.
 
 ## Why Universal Agent Optimizer?
 Most existing tools focus on **stateless, per-turn prompt compression** or **LLM routing**. Long-running agents fail economically and reliably for different reasons:
@@ -212,7 +258,7 @@ See the full [Compatibility Matrix](./docs/COMPATIBILITY.md) for per-path status
 > [!NOTE]
 > `universal-agent-optimizer` (`2.0.0-alpha.2`) is **not yet published** on npm, and the unscoped npm package `uao` belongs to an unrelated `0.0.0` package. Do not run `npx uao ...`. Use a local clone or packed `.tgz` until published (see [Installation & Diagnostics Guide](./docs/INSTALL.md)).
 
-### 1. CLI Mode (`uao setup`, `uao doctor`, `uao proxy`, `uao uninstall`)
+### 1. CLI Mode (`uao setup`, `uao doctor`, `uao proxy`, `uao uninstall`, `uao update`)
 
 ```bash
 git clone https://github.com/chthollynotaserious-afk/Universal-Agent-Optimizer.git
@@ -223,6 +269,10 @@ node bin/uao.js setup --mode proxy --upstream https://api.openai.com --yes
 
 # Verify environment and installation status (human-readable or --json)
 node bin/uao.js doctor --json
+
+# Check for an alpha update without changing files; install only when explicitly requested
+node bin/uao.js update --check
+node bin/uao.js update --channel alpha
 
 # Start local transparent HTTP proxy (OpenAI / DeepSeek / Anthropic compatible)
 node bin/uao.js proxy --upstream https://api.openai.com --port 8787 --provider openai
@@ -243,6 +293,14 @@ node bin/uao.js inspect-ledger ./data/ledger.jsonl
 # Safe uninstall (preserves ledgers and user-authored files)
 node bin/uao.js uninstall --yes
 ```
+
+See the [update channel contract](./docs/UPDATE.md) for the manifest fields and mirror build process.
+`uao update` never runs automatically. `--check` only reads the configured update manifest;
+`--channel alpha|stable` selects a release channel (alpha is the default), and `--auto` is an
+explicit non-interactive invocation for scripts, not a background updater. Update sources are tried
+sequentially in `src/cli/update-sources.js`: the static mirror first, then GitHub Releases. The
+manifest SHA-256 is required before either a fast-forward-only Git pull or an archive replacement.
+Set `UAO_UPDATE_MIRROR_URL` / `UAO_UPDATE_RELEASE_URL` to override the source URLs.
 
 ---
 
@@ -385,15 +443,15 @@ Scenario: 12-turn coding agent, 3KB static system prompt, three 3.9KB `role:'too
 
 | Model | No-cache cost delta | Real billing delta | Input token delta | Cache hits (optimized) | Correctness |
 |---|---:|---:|---:|---:|---|
-| `deepseek/deepseek-v4-pro` | 38.0% | **50.2%** | −46% | 10880 | **1/2** |
-| `openai/gpt-6-luna` | 41.0% | 27.6% | −48% | 11024 | 2/2 |
-| `google/gemini-4-hydrogen` | 37.9% | **6.7%** | −46% | **0** (baseline 11308) | 2/2 |
-| `anthropic/claude-sonnet-5.5` | 29.3% | 29.3% | −42% | 0 (baseline 0) | 2/2 |
-| `z-ai/glm-5.3` | 14.1% | 39.7% | −41% | 9216 | 2/2 |
-| `moonshotai/kimi-k3` | **−11.3%** | 26.0% | −34% | 14208 | 2/2 |
-| `openai/gpt-6.2-astra` | 43.7% | 34.3% | −47% | 11457 | 1/1 |
-| `anthropic/claude-fable-5.2` | 25.5% | 25.5% | −36% | 0 | 1/1 |
-| `google/gemini-4-neon` | 36.3% | **8.9%** | −44% | **1050** (baseline 11358) | 1/1 |
+| `deepseek/deepseek-v4-pro` | 38.0% | **50.2%** | -46% | 10880 | **1/2** |
+| `openai/gpt-6-luna` | 41.0% | 27.6% | -48% | 11024 | 2/2 |
+| `google/gemini-4-hydrogen` | 37.9% | **6.7%** | -46% | **0** (baseline 11308) | 2/2 |
+| `anthropic/claude-sonnet-5.5` | 29.3% | 29.3% | -42% | 0 (baseline 0) | 2/2 |
+| `z-ai/glm-5.3` | 14.1% | 39.7% | -41% | 9216 | 2/2 |
+| `moonshotai/kimi-k3` | **-11.3%** | 26.0% | -34% | 14208 | 2/2 |
+| `openai/gpt-6.2-astra` | 43.7% | 34.3% | -47% | 11457 | 1/1 |
+| `anthropic/claude-fable-5.2` | 25.5% | 25.5% | -36% | 0 | 1/1 |
+| `google/gemini-4-neon` | 36.3% | **8.9%** | -44% | **1050** (baseline 11358) | 1/1 |
 
 **How to read it**
 

@@ -75,8 +75,8 @@ Each benchmark run emits immutable telemetry containing:
 array, appended as each run finishes so an interrupted run still leaves a readable prefix:
 
 ```bash
-node tests/benchmark/empirical/real-ab.mjs --plan benchmark/plan.full.json          # -> results/run.jsonl
-node tests/benchmark/empirical/real-ab.mjs --plan benchmark/plan.full.json --output /tmp/run.jsonl
+# real runs: --output is REQUIRED, and its parent directory must already exist (exit 2 otherwise)
+node tests/benchmark/empirical/real-ab.mjs --plan <plan.json> --output <existing-dir>/run.jsonl
 node bin/uao.js run --plan --dry-run                                               # same schema, zero requests
 ```
 
@@ -84,6 +84,8 @@ node bin/uao.js run --plan --dry-run                                            
 per model; `runs: 0` entries are never executed and must be listed in the README exclusion table.
 `--plan` overrides `--cycles`/`--n`. Without `--plan` the harness keeps the historical
 `results/<vendor>-<UTC>.jsonl` naming so archived `real-`/`dump-` batches are never overwritten.
+
+`--plan` real runs must pass an explicit `--output` whose parent directory already exists (otherwise exit 2); `--dry-run` without `--output` defaults to `tests/benchmark/empirical/results/dry-run.jsonl` — a dry run can **never** touch the production `results/run.jsonl`; overwriting a non-empty output file requires `--force`, and writing the production path additionally needs env `UAO_ALLOW_PROD_OVERWRITE=1`.
 
 | Field | Meaning |
 | --- | --- |
@@ -157,8 +159,8 @@ Pair lines by `(model, cycle)` inside one batch (both arms share the cycle index
 
 Every published per-model percentage comes from one script, not from hand-copied tables:
 [`tests/benchmark/empirical/_truth22.js`](../tests/benchmark/empirical/_truth22.js). It is the
-repository-maintained equivalent of the ledger script `E:\AI\quota\_truth22.js` (output
-`E:\AI\quota\truth22.json`) and reproduces that file exactly for the 22 budgeted models; the repo copy
+repository-maintained equivalent of the out-of-repo ledger script `_truth22.js` (output
+`truth22.json`, kept outside the repo) and reproduces that file exactly for the 22 budgeted models; the repo copy
 takes the results directory as an argument instead of hardcoding it, and it refuses to emit `null`
 percentages for models without USD billing.
 

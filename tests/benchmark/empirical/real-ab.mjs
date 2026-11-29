@@ -18,7 +18,9 @@
 //   node real-ab.mjs --vendor moonshot --models kimi-k3 --cycles 1     # CNY via /users/me/balance delta
 // Plan-driven run (releasable mode): --plan decides how many runs each model gets per arm,
 // overriding --cycles; entries with runs=0 are skipped (they live in the README exclusion table).
-// Output is NDJSON, one line per run (per arm): default results/run.jsonl under --plan, change with --output.
+// Output is NDJSON, one line per run (per arm). --output is REQUIRED for a real --plan run (no implicit results/run.jsonl). --plan --dry-run never touches run.jsonl: with no --output it
+// writes tests/benchmark/empirical/results/dry-run.jsonl. Any write to an existing non-empty file is refused
+// (exit 2) unless --force is given.
 //   node real-ab.mjs --plan ../../../benchmark/plan.full.json --dry-run
 //   node real-ab.mjs --plan ../../../benchmark/plan.full.json --rpm 2 --output ../../../results/run.jsonl
 import fs from 'node:fs';
@@ -44,6 +46,61 @@ const { resolveModelProfile } = await load('core/model-profile.js');
 const argv = process.argv.slice(2);
 const flag = (n, d) => { const i = argv.indexOf('--' + n); return i >= 0 ? argv[i + 1] : d; };
 const has = (n) => argv.includes('--' + n);
+if (has('help') || has('h')) {
+  console.log('usage: node real-ab.mjs [--plan <plan.json>] [--output <file.jsonl>] [--dry-run] [--force] [--vendor ..] [--models ..] [--cycles N] [--rpm N] [--cap USD]\n' +
+    '  --output   REQUIRED for a real --plan run (production data); its parent directory must already exist (exit 2 otherwise)\n' +
+    '  --dry-run  zero requests; with --plan it writes tests/benchmark/empirical/results/dry-run.jsonl by default and can never target results/run.jsonl\n' +
+    '  --force    needed to overwrite a non-empty output file (otherwise exit 2: REFUSING TO OVERWRITE);\n' +
+    '             overwriting <repo>/results/run.jsonl additionally needs env UAO_ALLOW_PROD_OVERWRITE=1');
+  process.exit(0);
+}
+const FORCE = has('force'); // boolean flag: allow overwriting a non-empty output file
+// ---- SINGLE write gate: every byte this script writes to an output file goes through openOutput()/appendOutput(). ----
+// Rules: (1) explicit --output needs an EXISTING parent dir (no auto-mkdir); (2) non-empty target needs --force;
+// (3) the production path (<repo>/results/run.jsonl) additionally needs UAO_ALLOW_PROD_OVERWRITE=1 for --force,
+// and is never a valid dry-run target; (4) a real --plan run must name its file with --output (no implicit prod default).
+let OPENED_OUT = null;
+// canonical(): realpath of the file itself when it exists (resolves a symlinked LEAF), else realpath(parent)+basename.
+// Not covered: hardlinks (same inode, different name) - they cannot be detected by path comparison.
+function canonical(p) {
+  const abs = path.resolve(p);
+  let c;
+  try { c = fs.realpathSync(abs); }
+  catch {
+    let dir = path.dirname(abs); try { dir = fs.realpathSync(dir); } catch { /* missing parent */ }
+    c = path.join(dir, path.basename(abs));
+  }
+  return process.platform === 'win32' ? c.toLowerCase() : c;
+}
+const prodPath = () => canonical(path.join(REPO_ROOT, 'results', 'run.jsonl'));
+function openOutput(target, { dry = false, explicit = false, content = '' } = {}) {
+  const abs = path.resolve(target);
+  const isProd = canonical(abs) === prodPath(); // decided by PATH ONLY: independent of whether the file exists or is empty
+  if (explicit) {
+    let ok = false; try { ok = fs.statSync(path.dirname(abs)).isDirectory(); } catch { /* missing */ }
+    if (!ok) { console.error(`OUTPUT DIRECTORY DOES NOT EXIST: ${path.dirname(abs)} (create it first; this script never auto-creates --output parents)`); process.exit(2); }
+  } else {
+    fs.mkdirSync(path.dirname(abs), { recursive: true }); // only the built-in default results dir
+  }
+  if (dry && isProd) { console.error(`REFUSING dry-run targeting production file ${abs}. Dry-run must never write results/run.jsonl.`); process.exit(2); }
+  let size = 0;
+  try { size = fs.statSync(abs).size; } catch { /* missing = fine */ }
+  if (size > 0 && !FORCE) {
+    console.error(`REFUSING TO OVERWRITE ${abs} (${size} bytes). Re-run with --force or pick a different --output.`);
+    process.exit(2);
+  }
+  if (isProd && FORCE && process.env.UAO_ALLOW_PROD_OVERWRITE !== '1') {
+    console.error(`REFUSING TO OVERWRITE PRODUCTION FILE ${abs} (${size} bytes) even with --force (applies to empty/missing too). Set UAO_ALLOW_PROD_OVERWRITE=1 only if you really mean it.`);
+    process.exit(2);
+  }
+  fs.writeFileSync(abs, content, 'utf8');
+  OPENED_OUT = abs;
+  return abs;
+}
+function appendOutput(line) {
+  if (!OPENED_OUT) throw new Error('appendOutput before openOutput');
+  fs.appendFileSync(OPENED_OUT, line);
+}
 
 const MOCK = has('mock');
 // --cycles (别名 --n): 每臂跑几次; --plan 存在时由 plan 里每个模型的 runs 覆盖
@@ -78,7 +135,7 @@ async function rpmGate() {
 
 // ---- --no-thinking <form>: 关推理参数 (form 由 --probe-nothinking 探明后回填). kimi-k3 默认开推理是空 content 根因.
 // 2026-11-29 stage2 固化: 探针结果 enable_thinking=false -> hy4-flash HTTP 200 非空正文
-// (E:\AI\quota\probe2.log, cost=$0.000013/req, finish=stop, Fireworks 节点). 仅作用于 hy4-flash(见调用点).
+// (probe2.log from the quota probe run, cost=$0.000013/req, finish=stop, Fireworks 节点). 仅作用于 hy4-flash(见调用点).
 const NO_THINKING = String(flag('no-thinking', 'enable_thinking') || '').trim();
 const NO_THINKING_FORMS = ['enable_thinking', 'thinking_disabled', 'reasoning_effort_none'];
 if (NO_THINKING && !NO_THINKING_FORMS.includes(NO_THINKING)) {
@@ -124,6 +181,8 @@ const VENDORS = {
     billing: 'balance-delta',    // 真钱 = 跑前跑后 GET /v1/users/me/balance(Bearer)差值,不用 token 估算
   },
 };
+// test seam: UAO_AB_KEYFILE redirects every vendor key read to a stub file (tests never touch the real key)
+if (process.env.UAO_AB_KEYFILE) for (const v of Object.values(VENDORS)) v.keyFile = process.env.UAO_AB_KEYFILE;
 if (!VENDORS[VENDOR]) {
   console.error(`Unknown --vendor "${VENDOR}" (use: ${Object.keys(VENDORS).join('|')})`);
   process.exit(2);
@@ -180,7 +239,8 @@ const MODELS = (flag('models', '') || DEFAULT_MODELS_BY_VENDOR[VENDOR].join(',')
 // ---- --plan <path>: 用 benchmark/plan.full.json 决定"每个模型每臂跑几次", 覆盖 --cycles/--n.
 // runs=0 的模型直接跳过 (它们是 README 排除表里的成员), runs>0 必须有正 costN12USD —— 不满足就 exit 2.
 // 只跑 vendor 与当前 --vendor 一致的条目; 跨厂商预算口径不同, 不能混在一份 plan 里一起扣钱.
-const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
+// UAO_AB_REPO_ROOT is a TEST SEAM: honoured only with UAO_AB_TEST=1 AND (--mock or --dry-run); real runs always derive the root from this file's location.
+const REPO_ROOT = (process.env.UAO_AB_REPO_ROOT && process.env.UAO_AB_TEST === '1' && (MOCK || DRY)) ? path.resolve(process.env.UAO_AB_REPO_ROOT) : path.resolve(__dirname, '..', '..', '..');
 const PLAN_PATH = flag('plan', '');
 const OUTPUT_FLAG = flag('output', '');
 let RUN_STAMP = ''; // 主循环开始时写入,非 plan 模式的默认文件名要用
@@ -828,7 +888,7 @@ if (DRY) {
   let keyInfo;
   try {
     const k = fs.readFileSync(v.keyFile, 'utf8').trim();
-    keyInfo = k.length ? `readable[${k.slice(0, 6)}...len=${k.length}]` : 'readable[EMPTY]';
+    keyInfo = k.length ? `readable[len=${k.length}]` : 'readable[EMPTY]';
   } catch (e) { keyInfo = `UNREADABLE(${e.code || e.name})`; }
   const pf = computePreflight();
   // judge-price = 判决用价目(公共美元表,跨网关恒等);bill = 计费方式(只看网关)
@@ -855,8 +915,7 @@ if (DRY) {
         for (const arm of (i % 2 ? SELECTED_ARMS : [...SELECTED_ARMS].reverse())) rows.push(dryRunRow(model, arm, i, rev));
       }
     }
-    fs.mkdirSync(path.dirname(out), { recursive: true });
-    fs.writeFileSync(out, rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+    openOutput(out, { dry: true, explicit: !!OUTPUT_FLAG, content: rows.map((r) => JSON.stringify(r)).join('\n') + '\n' });
     const nBase = rows.filter((r) => r.arm === 'baseline').length;
     const skipped = [...PLAN_BY_ID.values()].filter((m) => Number(m.runs) === 0).length;
     console.log(`dry-run plan=${PLAN.abs} runnable=${MODELS.length} skipped_runs0=${skipped}/${PLAN_BY_ID.size} ndjson=${rows.length} lines (baseline=${nBase} treatment=${rows.length - nBase}) -> ${out}`);
@@ -869,6 +928,7 @@ if (DRY) {
 // 其余模式保持 tests/benchmark/empirical/results/<vendor>-<UTC>.jsonl, 免得覆盖已归档的 real-/dump- 文件
 function resolveOutFile() {
   if (OUTPUT_FLAG) return path.resolve(String(OUTPUT_FLAG).trim());
+  if (DRY) return path.join(__dirname, 'results', 'dry-run.jsonl'); // dry-run must never default onto production run.jsonl
   if (PLAN) return path.join(REPO_ROOT, 'results', 'run.jsonl');
   const stamp = RUN_STAMP || new Date().toISOString().replace(/[:.]/g, '-');
   return path.join(__dirname, 'results', `${MOCK ? 'mock' : VENDOR}-${stamp}.jsonl`);
@@ -983,12 +1043,13 @@ let totalCny = 0; // 仅 balance-delta 的原始 CNY 差累计, 备查; 聚合/�
 let upstreamUrl, mock;
 if (MOCK) { mock = await startMockUpstream(); upstreamUrl = mock.url; } else upstreamUrl = VENDORS[VENDOR].upstream;
 
-const outDir = path.join(__dirname, 'results');
-fs.mkdirSync(outDir, { recursive: true });
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 RUN_STAMP = stamp;
-const outFile = resolveOutFile();
-if (PLAN || OUTPUT_FLAG) fs.writeFileSync(outFile, '', 'utf8'); // 显式目标 = 新一轮, NDJSON 从头写, 不往旧文件追加
+if (PLAN && !OUTPUT_FLAG) {
+  console.error('--output is REQUIRED for a real --plan run (no implicit results/run.jsonl). Example: --output <existing-dir>/run.jsonl');
+  process.exit(2);
+}
+const outFile = openOutput(resolveOutFile(), { explicit: !!OUTPUT_FLAG }); // single gate: guard + (re)create empty file; rows are appended via appendOutput
 console.log(`output NDJSON: ${outFile}${PLAN ? ` (plan=${PLAN.abs}, ${MODELS.length} model(s), max ${MAX_RUNS} runs/arm)` : ''}`);
 
 outer:
@@ -1010,7 +1071,7 @@ for (let cycle = 1; cycle <= MAX_RUNS; cycle++) {
         continue;
       }
       results.push(r);
-      fs.appendFileSync(outFile, JSON.stringify(r) + '\n');
+      appendOutput(JSON.stringify(r) + '\n');
       const balTxt = r.balance && Number.isFinite(r.balance.after_usd) ? ` bal$${r.balance.before_usd}->${r.balance.after_usd}` : '';
       console.log(`[c${cycle}] ${model.padEnd(30)} ${arm.padEnd(9)} vend=${VENDOR.padEnd(9)} rev=${r.gitRevStart.slice(0, 7)} prov=${r.provider.padEnd(10)}${driftTag} bill_usd=${fmtMoney(r.bill_usd)}${balTxt} nocache=${r.noCacheCost == null ? r.priceSource : '$' + r.noCacheCost.toFixed(5)} in=${r.tokensIn} out=${r.tokensOut} cached=${r.cached} trace=${r.correctness} quota=${r.quotaCorrectness} trunc=${r.truncated ? 'Y' : 'n'}${r.fail_reason ? '/' + r.fail_reason : ''} total=$${total.toFixed(4)}`);
     }

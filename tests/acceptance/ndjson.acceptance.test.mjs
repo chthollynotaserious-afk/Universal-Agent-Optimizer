@@ -1,6 +1,7 @@
 // 判据 C —— `--plan` 产出的 NDJSON:行数 = Σ2*runs = 528,arm 只有 baseline/treatment 各 264
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -69,19 +70,26 @@ test('C4 dry-run rows carry zero money and the est_bill_usd hint only', () => {
   }
 });
 
-test('C5 default output path under --plan is results/run.jsonl (repo root)', () => {
-  const def = path.join(REPO, 'results', 'run.jsonl');
-  const existed = fs.existsSync(def);
-  const r2 = spawnSync(process.execPath, [HARNESS, '--plan', PLAN, '--dry-run'], { cwd: REPO, encoding: 'utf8', timeout: 180000 });
+test('C5 --plan --dry-run with no --output lands on empirical/results/dry-run.jsonl and NEVER touches <repo>/results/run.jsonl', () => {
+  // incident guard: the old C5 wrote the production results/run.jsonl. Snapshot it (sha256+size, or "absent") before/after.
+  const prod = path.join(REPO, 'results', 'run.jsonl');
+  const snap = () => (fs.existsSync(prod)
+    ? { size: fs.statSync(prod).size, sha: crypto.createHash('sha256').update(fs.readFileSync(prod)).digest('hex') }
+    : null);
+  const before = snap();
+  const dryDefault = path.join(REPO, 'tests', 'benchmark', 'empirical', 'results', 'dry-run.jsonl');
+  const had = fs.existsSync(dryDefault);
+  const backup = had ? fs.readFileSync(dryDefault) : null;
   try {
+    const r2 = spawnSync(process.execPath, [HARNESS, '--plan', PLAN, '--dry-run', ...(had && backup.length > 0 ? ['--force'] : [])], { cwd: REPO, encoding: 'utf8', timeout: 180000 });
     assert.equal(r2.status, 0, r2.stderr);
-    assert.ok(fs.existsSync(def), `${def} should be the default NDJSON target`);
-    assert.match(r2.stdout, /-> .*run\.jsonl/);
+    assert.ok(fs.existsSync(dryDefault) && fs.statSync(dryDefault).size > 0, `${dryDefault} should be the dry-run default target`);
+    assert.ok(r2.stdout.includes(dryDefault), `stdout should name ${dryDefault}\n${r2.stdout}`);
+    assert.deepEqual(snap(), before, 'results/run.jsonl was created, removed or modified by a dry-run');
   } finally {
-    if (!existed) fs.rmSync(def, { force: true }); // 别把生成物留在工作区
+    if (had) fs.writeFileSync(dryDefault, backup); else fs.rmSync(dryDefault, { force: true });
   }
 });
-
 test('cleanup', () => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
