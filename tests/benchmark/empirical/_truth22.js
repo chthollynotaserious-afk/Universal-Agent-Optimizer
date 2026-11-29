@@ -6,9 +6,14 @@
 // Rows that fail the filter must be re-archived with a `dump-` prefix, never counted here.
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const DEFAULT_DIR = 'E:\\AI\\conversations\\users\\01a21e29-092a-7580-9363-0fc1db053b70\\2026\\11\\28\\aionrs-temp-dbd8664b\\bench\\results';
+const DEFAULT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'results');
 const dir = process.argv[2] || process.env.UAO_RESULTS_DIR || DEFAULT_DIR;
+if (!fs.existsSync(dir)) {
+  console.error(`Results directory not found: ${dir}\nPass [resultsDir] or set UAO_RESULTS_DIR=<dir>.`);
+  process.exit(2);
+}
 const outFile = process.argv[3] || path.join(dir, 'truth22.json');
 
 const rows = [];

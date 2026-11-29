@@ -15,7 +15,7 @@ This review is based on the public types and runtime code of the locally install
 
 ## Source Evidence
 
-- Local DSH package version: `E:\AI\deepseek\node_modules\@deepseek-ai\dsh\package.json` (`0.2.1-rc.5`); the agent, session, and tools packages are the same version.
+- Inspected DSH package version: `@deepseek-ai/dsh@0.2.1-rc.5` (from the local installation's `node_modules/@deepseek-ai/dsh/package.json`); the agent, session, and tools packages are the same version.
 - `@deepseek-ai/dsh-agent/lib/types/runtime-types.d.ts`: `agent/pre-step` is defined around lines 294–310 as a reject/enter waterfall; around lines 268–271 it states that a rejected claimed message is not re-emitted. `@deepseek-ai/dsh-llm/lib/types/message.d.ts` around lines 95–108 and 143–146 defines extensible producer sources, but has no UAO priority or identity fields.
 - `@deepseek-ai/dsh-agent/lib/types/runtime-types.d.ts` around lines 139–157: Agent exposes read-only `session`, `inbox`, `send()`, and `cancel()`.
 - `@deepseek-ai/dsh-session/lib/types/index.d.ts` around lines 26–70: the `sessions` service, the `session/event` and awaited `session/flush` events; around lines 371–483 the `SessionStore` docs state that persistence is attached by a lifecycle writer and that `flush(session)` is the only durability checkpoint entry.

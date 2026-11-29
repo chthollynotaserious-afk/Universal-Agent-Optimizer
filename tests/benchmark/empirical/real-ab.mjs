@@ -162,27 +162,38 @@ const VENDORS = {
   openrouter: {
     baseURL: 'https://openrouter.ai/api/v1',
     upstream: 'https://openrouter.ai/api',
-    keyFile: 'E:/Denia/keys/openrouter.key',
+    keyEnv: 'UAO_OPENROUTER_KEY_FILE',
+    keyFile: process.env.UAO_OPENROUTER_KEY_FILE || '',
     currency: 'USD',
     billing: 'token-table',      // usage.cost / token × 价目表估算
   },
   tokenplan: {
     baseURL: 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1',
     upstream: 'https://token-plan.maas.qianwenaiapi.com/compatible-mode',
-    keyFile: 'E:/AI/quota/.qwen-lite.key',
+    keyEnv: 'UAO_TOKENPLAN_KEY_FILE',
+    keyFile: process.env.UAO_TOKENPLAN_KEY_FILE || '',
     currency: null,
     billing: 'credits-unknown',  // 订阅 Credits:无 per-token 价、无余额接口 → 账单字段恒为 null,绝不折算美元
   },
   moonshot: {
     baseURL: 'https://api.moonshot.cn/v1',
     upstream: 'https://api.moonshot.cn',
-    keyFile: 'E:/AI/quota/.kimi.key',
+    keyEnv: 'UAO_MOONSHOT_KEY_FILE',
+    keyFile: process.env.UAO_MOONSHOT_KEY_FILE || '',
     currency: 'CNY',
     billing: 'balance-delta',    // 真钱 = 跑前跑后 GET /v1/users/me/balance(Bearer)差值,不用 token 估算
   },
 };
 // test seam: UAO_AB_KEYFILE redirects every vendor key read to a stub file (tests never touch the real key)
 if (process.env.UAO_AB_KEYFILE) for (const v of Object.values(VENDORS)) v.keyFile = process.env.UAO_AB_KEYFILE;
+function requireVendorKeyFile(vendorName) {
+  const v = VENDORS[vendorName];
+  if (!v.keyFile) {
+    console.error(`Missing key file for vendor "${vendorName}": set ${v.keyEnv}=<path> (or UAO_AB_KEYFILE=<path>).`);
+    process.exit(2);
+  }
+  return v.keyFile;
+}
 if (!VENDORS[VENDOR]) {
   console.error(`Unknown --vendor "${VENDOR}" (use: ${Object.keys(VENDORS).join('|')})`);
   process.exit(2);
@@ -886,10 +897,14 @@ function preflightCostCheck() {
 if (DRY) {
   const v = VENDORS[VENDOR];
   let keyInfo;
-  try {
-    const k = fs.readFileSync(v.keyFile, 'utf8').trim();
-    keyInfo = k.length ? `readable[len=${k.length}]` : 'readable[EMPTY]';
-  } catch (e) { keyInfo = `UNREADABLE(${e.code || e.name})`; }
+  if (!v.keyFile) {
+    keyInfo = `UNSET(set ${v.keyEnv} or UAO_AB_KEYFILE)`;
+  } else {
+    try {
+      const k = fs.readFileSync(v.keyFile, 'utf8').trim();
+      keyInfo = k.length ? `readable[len=${k.length}]` : 'readable[EMPTY]';
+    } catch (e) { keyInfo = `UNREADABLE(${e.code || e.name})`; }
+  }
   const pf = computePreflight();
   // judge-price = 判决用价目(公共美元表,跨网关恒等);bill = 计费方式(只看网关)
   const judgeCols = MODELS.map((m) => {
@@ -992,7 +1007,8 @@ function dryRunRow(model, arm, cycle, rev) {
 // ---- --probe-nothinking: 用最多 3 个极小请求依次试三种关推理参数, 探明哪种让 kimi-k3 出非空 content.
 // 每个都走 rpm 闸、跑前跑后各记一次余额(moonshot), 试探花费计入 ¥8 上限。找到第一个有效即停, 打印 --no-thinking 该填的值。
 if (PROBE_NOT) {
-  const pk = fs.readFileSync(VENDORS[VENDOR].keyFile, 'utf8').trim();
+  const probeKeyFile = requireVendorKeyFile(VENDOR);
+  const pk = fs.readFileSync(probeKeyFile, 'utf8').trim();
   const pAuth = `Bearer ${pk}`;
   const probeModel = flag('probe-model', MODELS[0] || 'kimi-k3');
   const forms = NO_THINKING_FORMS;
@@ -1032,8 +1048,9 @@ preflightCostCheck();
 let key;
 if (MOCK) key = 'mock';
 else {
-  try { key = fs.readFileSync(VENDORS[VENDOR].keyFile, 'utf8').trim(); }
-  catch (e) { console.error(`cannot read ${VENDOR} key file ${VENDORS[VENDOR].keyFile}: ${e.code || e.name}`); process.exit(2); }
+  const vendorKeyFile = requireVendorKeyFile(VENDOR);
+  try { key = fs.readFileSync(vendorKeyFile, 'utf8').trim(); }
+  catch (e) { console.error(`cannot read ${VENDOR} key file ${vendorKeyFile}: ${e.code || e.name}`); process.exit(2); }
 }
 const authHeader = `Bearer ${key}`;
 const results = [];
