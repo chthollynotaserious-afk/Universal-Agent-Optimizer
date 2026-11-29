@@ -11,6 +11,7 @@
  *   uao benchmark [--json]
  *   uao run --plan [<path>] [--dry-run] [harness flags...]   # passthrough to tests/benchmark/empirical/real-ab.mjs (NDJSON out)
  *   uao plan check [--plan <path>] [--json]                  # validate benchmark/plan.full.json (runs/cost/budget)
+ *   uao update [--check] [--channel alpha|stable] [--auto]   # check or explicitly install an update
  *   uao inspect-ledger <jsonl-path> [--json]
  */
 
@@ -27,6 +28,8 @@ import { runSetup } from '../src/cli/setup.js';
 import { runDoctor, validatePlanFile, resolvePlanPath } from '../src/cli/doctor.js';
 import { runUninstall } from '../src/cli/uninstall.js';
 import { CLIENT_TYPES, buildClientConfig, isValidClient } from '../src/cli/client-config.js';
+import { runUpdateCommand } from '../src/cli/update.js';
+import { getUpdateSources } from '../src/cli/update-sources.js';
 
 function readPackageVersion() {
   try {
@@ -142,8 +145,9 @@ export function formatHelpText(version = readPackageVersion(), lang = 'en') {
     '  uao uninstall [--profile <name>] [--config <path>] [--purge-data] [--dry-run] [--yes] [--lang auto|en|zh-CN]',
     '  uao proxy --upstream <url> [--port 8787] [--host 127.0.0.1] [--provider openai] [--ledger <file>]',
     '  uao benchmark [--json]',
-    '  uao run --plan [<path>] [--dry-run] [--rpm N] [--output <path>] [--usd-cny N] [--no-thinking <form>] [harness flags...]',
+    '  uao run --plan [<path>] --output <path> (REQUIRED for real runs; parent dir must exist) [--dry-run] [--rpm N] [--usd-cny N] [--no-thinking <form>] [harness flags...]',
     '  uao plan check [--plan <path>] [--json]',
+    '  uao update [--check] [--channel alpha|stable] [--auto]',
     '  uao inspect-ledger <jsonl-path> [--json]',
     '  uao --help | --version',
     '',
@@ -162,6 +166,8 @@ export function formatHelpText(version = readPackageVersion(), lang = 'en') {
       'Note: If invoking via npm exec after publishing, use: npm exec --yes --package=universal-agent-optimizer -- uao --help',
       '提示：发布到 npm 后如需通过 npm exec 调用，请使用：npm exec --yes --package=universal-agent-optimizer -- uao --help'
     ),
+    t(lang, '  --force is required to overwrite a non-empty --output file (exit 2 otherwise).', '覆盖非空 --output 文件需要 --force，否则 exit 2。'),
+    t(lang, '  Overwriting production results/run.jsonl additionally needs env UAO_ALLOW_PROD_OVERWRITE=1; --dry-run can never write it.', '写生产路径 results/run.jsonl 还需环境变量 UAO_ALLOW_PROD_OVERWRITE=1；--dry-run 永不写它。')
   ].join('\n');
 }
 
@@ -211,6 +217,26 @@ export async function runCli(argv = [], io = { stdout: console.log, stderr: cons
 
   if (command === 'uninstall') {
     return runUninstall(flags, io, lang);
+  }
+
+  if (command === 'update') {
+    if (flags.auto && flags.check) {
+      const error = 'uao update: --auto cannot be combined with --check.';
+      io.stderr(error);
+      return { code: 1, error };
+    }
+    // --auto is only an explicit unattended invocation; no background or
+    // startup update checks are ever started by the CLI.
+    return runUpdateCommand(flags, {
+      io,
+      localVersion: version,
+      root: CLI_REPO_ROOT,
+      lang,
+      dependencies: {
+        sources: getUpdateSources(),
+        offline: process.env.UAO_UPDATE_OFFLINE === '1',
+      },
+    });
   }
 
   if (command === 'run') {
