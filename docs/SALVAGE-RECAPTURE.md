@@ -93,13 +93,14 @@ SUMMARY {
  "medB": -0.05263830702956285,
  "full": 13,
  "fullMeanV": null,
- "full10_volSumMeans": -0.010608573636342933,
- "full10_billSumMeans": -0.035509042721355355,
- "full10_medV": -0.00271753024791066,
- "full10_medB": -0.00802502160582752,
- "full10_pooledRowsV": -0.010608573636343044,
- "full10_pooledRowsB": -0.03550904272135513
+ "full10_volSumMeans": 0.023439736530953884,
+ "full10_billSumMeans": 0.03061591475552414,
+ "full10_medV": 0.0033410605543821945,
+ "full10_medB": 0.0036072561857511077,
+ "full10_pooledRowsV": 0.023439736530953968,
+ "full10_pooledRowsB": 0.03061591475552401
 }
+> Note (2026-11-29 correction): The six `full10_*` fields above were corrected from stale values (`-0.010609 / -0.035509 / -0.002718 / -0.008025`) to the ADDENDUM-A recomputed values for the 10 Table-A models (`(a) +2.34% / +3.06%`, `(c) +0.33% / +0.36%`; source: ADDENDUM-A below).
 PER-MODEL (valid=trunc=n)
 anthropic/claude-haiku-5.5 12/12 vol -0.3% bill 0.6%
 anthropic/claude-opus-5.5 12/11 vol -35.7% bill -26.4%

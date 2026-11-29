@@ -74,7 +74,7 @@
 | **tencent/hy4-flash** | **0/0** | 12/11 | max_tokens=700 下推理吃满、正文截断；enable_thinking 固化字段仅在探针锁定的 Fireworks 节点有效，全量不锁路由时其余提供商不理该字段。不进结论 |
 | **tencent/hy4-preview** | **0/0** | 12/12 | 同上，无一幸存 |
 
-> 注：截断行数一列已按运行日志 stage2b-run.out.log 校正（hy4-flash 11/12→12/11、gemini-3.8-flash 4/5→4/7、mistral-small-2603 4/7→5/8）；原印值无法由现存证据复算。
+> 注：截断行数一列中仅 3 格已按运行日志 stage2b-run.out.log 校正（hy4-flash 11/12→12/11、gemini-3.8-flash 4/5→4/7、mistral-small-2603 4/7→5/8），其余沿用原口径、无法由现存日志复算。
 
 上述模型不进结论、中位数与均值；其信号（若引用）只能作为下一轮实验的先验线索。
 
@@ -96,7 +96,7 @@
 ## 7. 附录（非主结论）
 
 - **全量 528 行汇总**：bill -16.1%、volume -13.8%（原值；运行日志同口径为 -14.38%，差 0.6pp，因体积口径为 in-cached 而非 Σ(prompt-cached)，原始数据已丢失无法收敛，故不可复算）——受 §6 不对称截断与长尾低样本驱动，**不能直接当作可靠节省**。
-- **19 模型中位数**：volume -13.0%、bill -6.6%（master 核定口径）——**同样不是主结论**；探索值：原始 528 行数据已丢失、无法复算，运行日志同口径（trunc=n）只能得 volume -10.3%、bill -5.3%。样本充分组（§3）已表明近乎持平。
+- **19 模型中位数**：volume -13.0%、bill -6.6%（master 核定口径）——**同样不是主结论**；探索值：原始 528 行数据已丢失、无法复算；运行日志 trunc=n 口径下，19 模型（去掉 ds-v4-pro）中位为 volume -8.8%、bill -4.5%（20 模型中位为 volume -10.3%、bill -5.3%）。样本充分组（§3）已表明近乎持平。
   - PROVENANCE（2026-11-29）：原始 results/run.jsonl 于 2026-11-29 被 `--dry-run` 误覆盖丢失，本文数字来自运行日志 stage2b-run.out.log 的逐行记录；-13.0% / -6.6% 依赖 turns==7 过滤，仅按核定记录保留。可复算/不可复算清单见 [docs/SALVAGE-RECAPTURE.md](./docs/SALVAGE-RECAPTURE.md)。
 - 数据与脚本：results/run.jsonl（原件 528 行真实数据已于 2026-11-29 被 dry-run 覆盖丢失；results/QUARANTINE-DONOTCOMMIT/run.dryrun-quarantine-20261129.jsonl 仅为 dry 内容留证）；审计脚本 master10-verify.cjs / probe-vol.cjs / tableb-strict.cjs（仓库外，本次核定口径复现审计：表 A 十行 volume/bill 全部按核定口径复算吻合）、stage2b-run.out.log（harness 原生 per-model 与 provider 漂移表）。
 - 已知脚本瑕疵：958 行 USE 无条件打印、尾行 `budget=$undefined`、harness「空 content 自动重试 2 次」计入账单（本轮未触发）。

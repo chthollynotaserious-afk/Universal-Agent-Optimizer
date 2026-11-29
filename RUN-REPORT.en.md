@@ -74,7 +74,7 @@ Counts use the same rule as Table A (`turns===7 && !truncated && !fail && !inval
 | **tencent/hy4-flash** | **0/0** | 12/11 | reasoning exhausts the max_tokens=700 budget and the body truncates; the baked enable_thinking field works only on the probe-locked Fireworks node — other providers ignore it when routing is unlocked. Excluded from conclusions |
 | **tencent/hy4-preview** | **0/0** | 12/12 | same as above, none survived |
 
-> Note: the truncated-rows column has been corrected against the run log stage2b-run.out.log (hy4-flash 11/12→12/11, gemini-3.8-flash 4/5→4/7, mistral-small-2603 4/7→5/8); the previously printed values are not reproducible.
+> Note: only 3 cells in the truncated-rows column have been corrected against the run log stage2b-run.out.log (hy4-flash 11/12→12/11, gemini-3.8-flash 4/5→4/7, mistral-small-2603 4/7→5/8); the remaining cells retain the original caliber and are not reproducible from the surviving log.
 
 None of the above models enter conclusions, medians, or means; their signals (if cited) may only serve as prior leads for the next experiment.
 
@@ -96,7 +96,7 @@ None of the above models enter conclusions, medians, or means; their signals (if
 ## 7. Appendix (not main conclusions)
 
 - **Pooling over all 528 rows**: bill -16.1%, volume -13.8% (original value; the same-caliber figure in the run log is -14.38%, a 0.6pp gap because the volume caliber is in-cached rather than Σ(prompt-cached); the original data was lost and cannot be reconciled, so it is not recomputable) — driven by §6's asymmetric truncation and long-tail low-sample models, **cannot be taken directly as reliable savings**.
-- **19-model medians**: volume -13.0%, bill -6.6% (master’s audited rule) — **likewise not a main conclusion**; exploratory: the original 528-row data is lost and cannot be recomputed, and the run log on the same trunc=n caliber yields only volume -10.3%, bill -5.3%. The adequately-sampled group (§3) already shows near parity.
+- **19-model medians**: volume -13.0%, bill -6.6% (master’s audited rule) — **likewise not a main conclusion**; exploratory: the original 528-row data is lost and cannot be recomputed; under trunc=n in the run log, the 19-model median (excluding ds-v4-pro) is volume -8.8%, bill -4.5% (20-model median: volume -10.3%, bill -5.3%). The adequately-sampled group (§3) already shows near parity.
   - PROVENANCE (2026-11-29): the original results/run.jsonl was overwritten by a `--dry-run` and lost on 2026-11-29; the numbers in this document come from the per-row records in the run log stage2b-run.out.log. The -13.0% / -6.6% pair depends on the turns==7 filter and is kept only as the audited record. Inventory: [docs/SALVAGE-RECAPTURE.md](./docs/SALVAGE-RECAPTURE.md).
 - Data and scripts: results/run.jsonl (the original 528 real rows were overwritten by a dry run and lost on 2026-11-29; results/QUARANTINE-DONOTCOMMIT/run.dryrun-quarantine-20261129.jsonl holds only dry content, kept as evidence); audit scripts master10-verify.cjs / probe-vol.cjs / tableb-strict.cjs (outside the repo; this round’s audited-rule reproduction audit: all ten Table A rows reproduce exactly under the audited rule for both volume and bill), stage2b-run.out.log (harness-native per-model and provider-drift tables).
 - Known script defects: line 958 unconditional `USE` print; trailing `budget=$undefined`; the harness's "auto-retry x2 on empty content" counts toward the bill (not triggered this round).

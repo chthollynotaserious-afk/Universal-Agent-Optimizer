@@ -11,7 +11,7 @@
  *   uao benchmark [--json]
  *   uao run --plan [<path>] [--dry-run] [harness flags...]   # passthrough to tests/benchmark/empirical/real-ab.mjs (NDJSON out)
  *   uao plan check [--plan <path>] [--json]                  # validate benchmark/plan.full.json (runs/cost/budget)
- *   uao update [--check] [--channel alpha|stable] [--auto]   # check or explicitly install an update
+ *   uao update [--check] [--channel alpha|stable] [--auto] [--allow-downgrade]  # check or explicitly install an update
  *   uao inspect-ledger <jsonl-path> [--json]
  */
 
@@ -147,7 +147,7 @@ export function formatHelpText(version = readPackageVersion(), lang = 'en') {
     '  uao benchmark [--json]',
     '  uao run --plan [<path>] --output <path> (REQUIRED for real runs; parent dir must exist) [--dry-run] [--rpm N] [--usd-cny N] [--no-thinking <form>] [harness flags...]',
     '  uao plan check [--plan <path>] [--json]',
-    '  uao update [--check] [--channel alpha|stable] [--auto]',
+    '  uao update [--check] [--channel alpha|stable] [--auto] [--allow-downgrade]',
     '  uao inspect-ledger <jsonl-path> [--json]',
     '  uao --help | --version',
     '',
@@ -167,7 +167,8 @@ export function formatHelpText(version = readPackageVersion(), lang = 'en') {
       '提示：发布到 npm 后如需通过 npm exec 调用，请使用：npm exec --yes --package=universal-agent-optimizer -- uao --help'
     ),
     t(lang, '  --force is required to overwrite a non-empty --output file (exit 2 otherwise).', '覆盖非空 --output 文件需要 --force，否则 exit 2。'),
-    t(lang, '  Overwriting production results/run.jsonl additionally needs env UAO_ALLOW_PROD_OVERWRITE=1; --dry-run can never write it.', '写生产路径 results/run.jsonl 还需环境变量 UAO_ALLOW_PROD_OVERWRITE=1；--dry-run 永不写它。')
+    t(lang, '  Overwriting production results/run.jsonl additionally needs env UAO_ALLOW_PROD_OVERWRITE=1; --dry-run can never write it.', '写生产路径 results/run.jsonl 还需环境变量 UAO_ALLOW_PROD_OVERWRITE=1；--dry-run 永不写它。'),
+    t(lang, '  uao update refuses downgrades by default; pass --allow-downgrade to explicitly permit an older signed release.', 'uao update 默认拒绝降级；如需显式允许安装更旧的已签名版本，请传 --allow-downgrade。')
   ].join('\n');
 }
 

@@ -69,7 +69,7 @@ Anyone who quotes a bigger number is quoting the cache, not the optimizer.
 **Headline — the 10 models with ≥12 valid rows in both arms: volume +0.3% / bill +0.4% (10 models, 12 valid rows per arm; median of the per-model deltas; per-model values in the table below and Table A of [RUN-REPORT.md](./RUN-REPORT.md)) — essentially flat.** The previously printed -0.2% / +0.9% contradicted the run report’s own Table A and is corrected. The previously reported -35.6% volume median did not reproduce this round.
 
 > **PROVENANCE (2026-11-29):** the original results/run.jsonl was overwritten by a `--dry-run` and lost on 2026-11-29; the numbers here were cross-checked against the 528 per-row records in the run log stage2b-run.out.log.
-> The all-rows -16.1% recomputes from the log; the 19-model -13.0% / -6.6% pair depends on the turns==7 filter, is not recomputable (same-caliber log values: -10.3% / -5.3%), and is kept only as the audited record.
+> The all-rows -16.1% recomputes from the log; the 19-model -13.0% / -6.6% pair depends on the turns==7 filter, is not recomputable (under trunc=n in the run log: 19 models excluding ds-v4-pro yield -8.8% / -4.5%, while 20 models yield -10.3% / -5.3%), and is kept only as the audited record.
 > Recomputable / not-recomputable inventory: [docs/SALVAGE-RECAPTURE.md](./docs/SALVAGE-RECAPTURE.md).
 
 Per model (volume = non-cached input tokens, bill = USD; b/t = valid rows per arm):
@@ -87,7 +87,7 @@ Per model (volume = non-cached input tokens, bill = USD; b/t = valid rows per ar
 | x-ai/grok-4.7 | 12/12 | +0.6% | -1.0% |
 | z-ai/glm-5.3 | 12/12 | +3.8% | +22.4% |
 
-Into no conclusion: `tencent/hy4-flash` and `tencent/hy4-preview` (0 valid rows per arm; reasoning consumed the max_tokens=700 cap and nearly every row was truncated), `deepseek/deepseek-v4-pro` (0 valid baseline rows). Exploratory numbers, never headline: pooled across all 528 rows bill -16.1% (recomputable from the log — this is the pooled sum over 528 rows, not the per-model median of 22 models above); medians over the 19 comparable models volume -13.0% / bill -6.6% — exploratory: the original 528-row data is lost and cannot be recomputed, and the run log on the same trunc=n caliber yields only -10.3% / -5.3%.
+Into no conclusion: `tencent/hy4-flash` and `tencent/hy4-preview` (0 valid rows per arm; reasoning consumed the max_tokens=700 cap and nearly every row was truncated), `deepseek/deepseek-v4-pro` (0 valid baseline rows). Exploratory numbers, never headline: pooled across all 528 rows bill -16.1% (recomputable from the log — this is the pooled sum over 528 rows, not the per-model median of 22 models above); medians over the 19 comparable models volume -13.0% / bill -6.6% — exploratory: the original 528-row data is lost and cannot be recomputed; under trunc=n in the run log, the 19-model median (excluding ds-v4-pro) is -8.8% / -4.5% (20-model median: -10.3% / -5.3%).
 
 
 ### Limitations (this run)
