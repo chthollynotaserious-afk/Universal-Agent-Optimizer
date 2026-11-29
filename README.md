@@ -5,9 +5,33 @@
 **An open-source optimization middleware for long-running AI agents.**
 
 > **Status:** `v2.0.0-alpha.2` (`Universal Agent Optimizer`, evolved from `agent-token-optimizer (v1)`).
-> Zero-dependency Node.js (`>=20.0.0`) ESM runtime + TypeScript declarations (`types/index.d.ts`) + CLI (`uao`) + zero-dependency Python HTTP proxy client (`python/uao_client.py`). fully backward-compatible with all v1 legacy `src/*.js` modules.
+> Zero-dependency Node.js (`>=20.0.0`) ESM runtime + TypeScript declarations (`types/index.d.ts`) + CLI (`uao`) + zero-dependency Python HTTP proxy client (`python/uao_client.py`). Fully backward-compatible with all v1 legacy `src/*.js` modules.
 
 Universal Agent Optimizer lowers real API spend, invalid model wakeups, tool bloat, and long-session context inflation for stateful, long-running agents — **without sacrificing task success, breaking KV-cache prefix hits, bypassing tool ACLs, or losing critical memory during session rotation.**
+
+## Install in three commands
+
+```bash
+git clone https://github.com/chthollynotaserious-afk/Universal-Agent-Optimizer.git
+cd Universal-Agent-Optimizer
+node bin/uao.js setup --mode proxy --upstream https://api.openai.com --yes
+```
+
+Then point your client at the proxy, check your environment, and run the test suite:
+
+```bash
+node bin/uao.js proxy --port 8787
+export OPENAI_BASE_URL=http://127.0.0.1:8787/v1     # Claude Code: ANTHROPIC_BASE_URL=http://127.0.0.1:8787
+node bin/uao.js print-config --client cursor         # prints a ready-to-paste snippet
+node bin/uao.js doctor                                # what is wired, what is not
+npm test                                              # full suite, zero API spend
+```
+
+> Do **not** run `npx uao` — that npm name belongs to an unrelated package, and UAO itself is **not yet published** on npm (see the installation reference below). [docs/INSTALL.md](./docs/INSTALL.md) covers the DSH bundle, library mode and the full diagnostics list.
+
+**Key documents:** [Install & diagnostics](./docs/INSTALL.md) · [Update channels & signing](./docs/UPDATE.md) · [Compatibility matrix](./docs/COMPATIBILITY.md) · [Benchmark spec](./docs/BENCHMARK.md) · [Stage 2 run report](./RUN-REPORT.en.md)
+
+Before relying on UAO for real spend, read the TL;DR and Stage 2 sections below: savings are workload-dependent, and the controlled 528-row run shows exactly where they do and do not appear.
 
 ---
 
@@ -21,7 +45,7 @@ Volume first, because it is the column that does not move with the provider's ca
 below has n≥2 on a 7-turn protocol; "volume" is the same tokens priced at the cache-miss rate, so a
 provider-side cache wobble cannot masquerade as a saving.
 
-> **Source and conditions of the 22-model table below:** 7-turn protocol, n=2–5 per arm, run through OpenRouter with **no provider lock** (routing drifts, so parts of the bill column reflect cache luck); that batch recorded no git rev per row. None of the old numbers were deleted — for the adequately sampled models, these conclusions are superseded by the Stage 2 section below. Full reconciliation: [RUN-REPORT.md](./RUN-REPORT.md).
+> **Source and conditions of the 22-model table below:** 7-turn protocol, n=2–5 per arm, run through OpenRouter with **no provider lock** (routing drifts, so parts of the bill column reflect cache luck); that batch recorded no git rev per row. None of the old numbers were deleted — for the adequately sampled models, these conclusions are superseded by the Stage 2 section below. Full reconciliation: [RUN-REPORT.en.md](./RUN-REPORT.en.md).
 
 | Model | Volume ↓ | Bill ↓ | n (base/UAO) | Notes |
 |---|---:|---:|---:|---|
@@ -64,9 +88,9 @@ Anyone who quotes a bigger number is quoting the cache, not the optimizer.
 
 ## Stage 2 (2026-11-29): full 528-row controlled run
 
-**Conditions:** 22 models × n=12 × two arms, via OpenRouter, **no provider lock**; code state rev `c71fd28` + one uncommitted harness diff; 528/528 rows in ~8.5 hours, fail=0, 429=0; total spend $16.8211; valid rows (`turns===7 && !truncated && !fail && !invalid`) baseline 186 / treatment 182. Full method and audit: [RUN-REPORT.md](./RUN-REPORT.md).
+**Conditions:** 22 models × n=12 × two arms, via OpenRouter, **no provider lock**; code state rev `c71fd28` + one uncommitted harness diff; 528/528 rows in ~8.5 hours, fail=0, 429=0; total spend $16.8211; valid rows (`turns===7 && !truncated && !fail && !invalid`) baseline 186 / treatment 182. Full method and audit: [RUN-REPORT.en.md](./RUN-REPORT.en.md).
 
-**Headline — the 10 models with ≥12 valid rows in both arms: volume +0.3% / bill +0.4% (10 models, 12 valid rows per arm; median of the per-model deltas; per-model values in the table below and Table A of [RUN-REPORT.md](./RUN-REPORT.md)) — essentially flat.** The previously printed -0.2% / +0.9% contradicted the run report’s own Table A and is corrected. The previously reported -35.6% volume median did not reproduce this round.
+**Headline — the 10 models with ≥12 valid rows in both arms: volume +0.3% / bill +0.4% (10 models, 12 valid rows per arm; median of the per-model deltas; per-model values in the table below and Table A of [RUN-REPORT.en.md](./RUN-REPORT.en.md)) — essentially flat.** The previously printed -0.2% / +0.9% contradicted the run report’s own Table A and is corrected. The previously reported -35.6% volume median did not reproduce this round.
 
 > **PROVENANCE (2026-11-29):** the original results/run.jsonl was overwritten by a `--dry-run` and lost on 2026-11-29; the numbers here were cross-checked against the 528 per-row records in the run log stage2b-run.out.log.
 > The all-rows -16.1% recomputes from the log; the 19-model -13.0% / -6.6% pair depends on the turns==7 filter, is not recomputable (under trunc=n in the run log: 19 models excluding ds-v4-pro yield -8.8% / -4.5%, while 20 models yield -10.3% / -5.3%), and is kept only as the audited record.
@@ -99,25 +123,6 @@ Into no conclusion: `tencent/hy4-flash` and `tencent/hy4-preview` (0 valid rows 
 5. The `no_thinking` metadata was written unconditionally this run, so its real effect cannot be proven from it (the code was fixed after the run; the existing 528 rows are unchanged).
 
 **The conclusion, in one sentence:** savings depend on binding a provider; in environments where routing is not controllable, the benefit cannot be measured.
-
-## Install in three commands
-
-```bash
-git clone https://github.com/chthollynotaserious-afk/Universal-Agent-Optimizer.git
-cd Universal-Agent-Optimizer
-node bin/uao.js setup --mode proxy --upstream https://api.openai.com --yes
-```
-
-Then point your client at the proxy and check your environment:
-
-```bash
-node bin/uao.js proxy --port 8787
-export OPENAI_BASE_URL=http://127.0.0.1:8787/v1     # Claude Code: ANTHROPIC_BASE_URL=http://127.0.0.1:8787
-node bin/uao.js print-config --client cursor         # prints a ready-to-paste snippet
-node bin/uao.js doctor                                # what is wired, what is not
-```
-
-> Do **not** run `npx uao` — that npm name belongs to an unrelated package. See [docs/INSTALL.md](./docs/INSTALL.md) for the DSH bundle, library mode and the full diagnostics list.
 
 ## When it does *not* help (read before installing)
 
@@ -161,7 +166,7 @@ then, the decision needs something that sees both the message list and the price
 
 ## How to read the results
 
-The three sets of numbers answer three different questions, and the only difference is the conditions: the QQ-bot batch (12 turns, **one Baidu node locked**, rev `ade168e`, n=3/4/2 → bill -40.2%, volume -26.4%) shows what UAO does when the route is fixed; the Stage 2 batch (528 rows, OpenRouter, **no lock**) shows what happens when routing drifts (adequately-sampled headline: volume +0.3% / bill +0.4%, the median of the Table-A per-model deltas); the pooled all-528-row bill -16.1% is appendix-level evidence only, because truncation is asymmetric between the arms. The three do not contradict each other: UAO’s benefit rides the cache-pricing path, and a route change removes that path — Stage 2 measured “no visible saving there”, not “the saving was disproven”. Full reconciliation: [RUN-REPORT.md](./RUN-REPORT.md).
+The three sets of numbers answer three different questions, and the only difference is the conditions: the QQ-bot batch (12 turns, **one Baidu node locked**, rev `ade168e`, n=3/4/2 → bill -40.2%, volume -26.4%) shows what UAO does when the route is fixed; the Stage 2 batch (528 rows, OpenRouter, **no lock**) shows what happens when routing drifts (adequately-sampled headline: volume +0.3% / bill +0.4%, the median of the Table-A per-model deltas); the pooled all-528-row bill -16.1% is appendix-level evidence only, because truncation is asymmetric between the arms. The three do not contradict each other: UAO’s benefit rides the cache-pricing path, and a route change removes that path — Stage 2 measured “no visible saving there”, not “the saving was disproven”. Full reconciliation: [RUN-REPORT.en.md](./RUN-REPORT.en.md).
 
 ## Limitations (honest boundaries)
 
@@ -173,12 +178,8 @@ The three sets of numbers answer three different questions, and the only differe
 - Multimodal content is not verified.
 - Measurement basis: the 22-model and QQ-bot batches are n=1–5 directional runs, not statistical significance; Stage 2 reached n=12 per arm, and its own limitations are listed in its section above.
 
-## License (MIT) — what you may and may not do
+## How UAO differs from existing tools
 
-**You may:** use it commercially, modify it, deploy it privately, redistribute it, embed it in a closed-source product. Keep the copyright notice and `LICENSE`.
-**You may not:** claim the author endorses your product; advertise "-50 %" as a guarantee for any model or workload; remove `LICENSE` and claim authorship; present our measurements as results for *your* workload without re-measuring.
-
-## Why Universal Agent Optimizer?
 Most existing tools focus on **stateless, per-turn prompt compression** or **LLM routing**. Long-running agents fail economically and reliably for different reasons:
 
 | Layer | Existing Ecosystem | Universal Agent Optimizer Differentiator |
@@ -253,7 +254,7 @@ See the full [Compatibility Matrix](./docs/COMPATIBILITY.md) for per-path status
 
 ---
 
-## Quick Install & Verification
+## Installation reference & integration modes
 
 > [!NOTE]
 > `universal-agent-optimizer` (`2.0.0-alpha.2`) is **not yet published** on npm, and the unscoped npm package `uao` belongs to an unrelated `0.0.0` package. Do not run `npx uao ...`. Use a local clone or packed `.tgz` until published (see [Installation & Diagnostics Guide](./docs/INSTALL.md)).
@@ -407,7 +408,8 @@ tests/
 ├── integration/                     # OpenAI/Anthropic/MCP/LangGraph/Proxy/Python & benchmark smoke tests
 ├── regression/                      # V1 backward-compatibility & legacy shim verification
 └── benchmark/run-benchmark.mjs      # 10-scenario zero-cost simulated benchmark harness
-scripts/                             # Original v1 verification scripts
+scripts/                             # Internal legacy production tools — NOT shipped in the npm package; do not run (see scripts/README.md)
+tests/benchmark/empirical/results/   # Raw benchmark run output — not shipped in the npm package
 docs/                                # Research, audit, architecture, benchmark, roadmap docs
 ```
 
@@ -437,7 +439,7 @@ docs/                                # Research, audit, architecture, benchmark,
 > **How this relates to the table above:** the table above is SIMULATED (proves the accounting math); this section is **real money** (proves the bill). Different accounting basis — do not mix the numbers.
 > Basis: directional smoke test, n=1–2 per arm, no statistical-significance claim. Every number comes from the upstream `usage.cost` plus a self-computed "no-cache hypothetical cost"; **UAO's own metrics are not used** (`metrics.costComparison.steps` is always 0 on the proxy path).
 >
-> **Superseded where it overlaps:** this is the earlier, narrower 12-turn coding-agent run over 9 models. The 22-model 7-turn table at the top of this file is the one to quote; when the two disagree, the top table wins. Kept because the fidelity probe (`TRACE_ID` recall) and the Kimi output-cost lesson only exist here.
+> **Superseded where it overlaps:** this is the earlier, narrower 12-turn coding-agent run over 9 models. Where it overlaps the 22-model 7-turn table at the top of this file, the top table takes precedence; and for the adequately sampled models, the Stage 2 section above supersedes both. Kept because the fidelity probe (`TRACE_ID` recall) and the Kimi output-cost lesson only exist here.
 
 Scenario: 12-turn coding agent, 3KB static system prompt, three 3.9KB `role:'tool'` outputs, and at turn 10 the agent is asked to recall a `TRACE_ID` buried in the second output (information-fidelity probe). Each run uses a unique nonce for a cold start; arm order alternates per cycle.
 
@@ -526,4 +528,7 @@ re-derives `Σ costN12USD × runs/12`, and proves `uao run --plan --dry-run` emi
 
 ## License
 
-MIT
+MIT — what you may and may not do:
+
+**You may:** use it commercially, modify it, deploy it privately, redistribute it, embed it in a closed-source product. Keep the copyright notice and `LICENSE`.
+**You may not:** claim the author endorses your product; advertise "-50 %" as a guarantee for any model or workload; remove `LICENSE` and claim authorship; present our measurements as results for *your* workload without re-measuring.

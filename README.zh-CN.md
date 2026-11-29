@@ -9,6 +9,30 @@
 
 Universal Agent Optimizer 致力于在不牺牲 Agent 任务成功率、不击穿 KV-Cache 前缀缓存、不绕过工具权限隔离、不在会话轮转时丢失关键记忆的前提下，降低有状态长程 Agent 的真实 API 费用、无效模型唤醒、工具膨胀与长会话上下文膨胀。
 
+## 三条命令装好
+
+```bash
+git clone https://github.com/chthollynotaserious-afk/Universal-Agent-Optimizer.git
+cd Universal-Agent-Optimizer
+node bin/uao.js setup --mode proxy --upstream https://api.openai.com --yes
+```
+
+然后把客户端指到代理上、检查环境，并跑一遍测试套件：
+
+```bash
+node bin/uao.js proxy --port 8787
+export OPENAI_BASE_URL=http://127.0.0.1:8787/v1     # Claude Code 用 ANTHROPIC_BASE_URL=http://127.0.0.1:8787
+node bin/uao.js print-config --client cursor         # 直接打印可粘贴的配置片段
+node bin/uao.js doctor                                # 什么接通了、什么没接通
+npm test                                              # 全套测试，零 API 花费
+```
+
+> 不要跑 `npx uao`：npm 上那个名字属于无关的包，且 UAO 本身**尚未发布**到 npm（见下方安装参考）。DSH 打包安装、库方式接入和完整诊断项见 [docs/INSTALL.zh-CN.md](./docs/INSTALL.zh-CN.md)。
+
+**关键文档：** [安装与诊断](./docs/INSTALL.zh-CN.md) · [更新通道与签名](./docs/UPDATE.zh-CN.md) · [兼容性矩阵](./docs/COMPATIBILITY.zh-CN.md) · [Benchmark 设计规范](./docs/BENCHMARK.zh-CN.md) · [Stage 2 实测报告](./RUN-REPORT.md)
+
+在把 UAO 用于真实开销之前，先读下方「一句话」与 Stage 2 两节：省钱与负载形态强相关，528 行受控跑测给出了收益出现与不出现的确切位置。
+
 ---
 
 ## 一句话：它能帮你省钱吗？
@@ -98,30 +122,11 @@ Universal Agent Optimizer 致力于在不牺牲 Agent 任务成功率、不击�
 
 **结论只留一句：** 省钱依赖 provider 绑定；在路由不可控的环境里，收益测不到。
 
-## 三条命令装好
-
-```bash
-git clone https://github.com/chthollynotaserious-afk/Universal-Agent-Optimizer.git
-cd Universal-Agent-Optimizer
-node bin/uao.js setup --mode proxy --upstream https://api.openai.com --yes
-```
-
-然后把客户端指到代理上，并检查环境：
-
-```bash
-node bin/uao.js proxy --port 8787
-export OPENAI_BASE_URL=http://127.0.0.1:8787/v1     # Claude Code 用 ANTHROPIC_BASE_URL=http://127.0.0.1:8787
-node bin/uao.js print-config --client cursor         # 直接打印可粘贴的配置片段
-node bin/uao.js doctor                                # 什么接通了、什么没接通
-```
-
-> 不要跑 `npx uao`：npm 上那个名字属于无关的包。DSH 打包安装、库方式接入和完整诊断项见 [docs/INSTALL.zh-CN.md](./docs/INSTALL.zh-CN.md)。
-
 ## 什么时候它帮不上忙（装之前先看这段）
 
 - **前缀缓存命中率很高时。** 如果上游已经替你缓存了约 99 % 的提示词，改写早期消息等于把便宜 50 倍的缓存读变成全价 miss。UAO 现在遇到这种会话会**冻结**而不是压缩（`cacheGuards`），诚实的结论是"不亏也不赚"。
 - **提示词刚好处在缓存门槛以下时。** 低于厂商最小可缓存前缀时，压缩和缓存只能二选一。UAO 选缓存。
-- **一个塞满事实的超大 JSON。** 无脑首尾截断会丢信息。我们实测过：账单 -32.9 %，但埋在第 30 条的 `TRACE_ID` 探针从 **1/1（不优化）掉到 0/1（优化后）**。已在 `f429f48` 修复——结构化内容不再被首尾切、ID 原样保留、任何截断都会显式标注 `MIDDLE OMITTED: N chars (this is NOT the full output)`。修复后尚未重新测量，表格里这一行保持"待定"。
+- **一个塞满事实的超大 JSON。** 无脑首尾截断会丢信息。我们实测过：账单 -32.9 %，但埋在输出里的 `TRACE_ID` 探针从 **1/1（不优化）掉到 0/1（优化后）**。已在 `f429f48` 修复——结构化内容不再被首尾切、ID 原样保留、任何截断都会显式标注 `MIDDLE OMITTED: N chars (this is NOT the full output)`。修复后尚未重新测量，表格里这一行保持"待定"。
 - **目标不是省 Token。** Token 降 40 % 完全可能只换来账单降 5 %，甚至因为破坏前缀缓存而让账单**变高**。
 
 ## 同一个模型，可能有两套价目表
@@ -140,7 +145,7 @@ node bin/uao.js doctor                                # 什么接通了、什么
 
 网关和 SDK——LiteLLM、各家官方客户端、挡在 vLLM / SGLang 前面的代理——在缓存这件事上把整条 prompt 当成一个不透明的字符串：前缀对上了就按缓存价计费，对不上就全价。这是**整条 prompt 粒度**的决定，而 agent 循环要的是**逐条记录**粒度的决定：*这条工具结果，值不值得为了后面十轮保持字节不变？*
 
-UAO 把这个问题上移到判定层，用当前真正在计费的那张价目表来回答：拿缓存折扣（`miss ÷ hit`）与输出单价（`miss ÷ out`）比大小。折扣占优就保护前缀、原文照发；输出占优就压缩尾部，因为重生成比守住这块缓存便宜。于是同一串对话在 Kimi K2（50×）与 GLM-4.5（1.3×）上必然得到不同决定——这恰恰是整条 prompt 粒度的缓存策略表达不了的。
+UAO 把这个问题上移到判定层，用当前真正在计费的那张价目表来回答：拿缓存折扣（`miss ÷ hit`）与输出单价（`miss ÷ out`）比大小。折扣占优就保护前缀、原文照发；输出占优就压缩尾部，因为重生成比守住这块缓存便宜。于是同一套代码在一个模型上保护前缀、在另一个模型上收缩前缀——这恰恰说明该规则不能是网关里的一条固定策略，因为网关看见的永远只是不透明字符串。
 
 这是**上游补齐之前的过渡补丁，不是提供商缓存的替代品**。UAO 不会凭空造出缓存，也不会承诺比官方价目表更低的账单；它只是不再白白丢掉提供商已经给出的折扣。这件事的长期归属在上游——请求体里应当有"逐段保护"的提示位。在那之前，需要一个同时看得见消息列表和价目表的层，这就是 [`src/core/cache-economics.js`](./src/core/cache-economics.js) 与工具输出留存存储存在的理由。等提供商提供了提示位接口，这一层就从"改写引擎"退化成"提示生成器"。
 
@@ -158,12 +163,8 @@ UAO 把这个问题上移到判定层，用当前真正在计费的那张价目�
 - 多模态内容未经验证。
 - 测量基础：22 模型批与 QQ 机器人批是 n=1–5 的方向性实验，不构成统计显著性；Stage 2 达到每臂 n=12，但它自身的限制已在上方单独列出。
 
-## 开源协议（MIT）——可以干什么，不可以干什么
+## UAO 与现有工具的区别
 
-**可以：** 商业使用、修改、私有部署、二次分发、嵌进闭源产品。保留版权声明与 `LICENSE`。
-**不可以：** 声称作者为你的产品背书；把"-50 %"当成任意模型/任意负载的通用保证；删掉 `LICENSE` 后声称原创；不重新测量就把本仓库的实测数据当成你产品的成绩。
-
-## 为什么需要 Universal Agent Optimizer？
 现有主流方案主要解决**无状态单轮 Prompt 压缩**或**网关路由计费**；而长程运行的 Agent 在成本与可靠性上往往死在另一组问题上：
 
 | 维度 | 现有主流工具局限 | Universal Agent Optimizer 差异化能力 |
@@ -238,7 +239,7 @@ UAO 把这个问题上移到判定层，用当前真正在计费的那张价目�
 
 ---
 
-## 快速安装与验证
+## 安装参考与集成模式
 
 > [!NOTE]
 > `universal-agent-optimizer`（`2.0.0-alpha.2`）**尚未发布**到 npm，且 npm 上无作用域包名 `uao` 属于另一个无关的 `0.0.0` 包。**请勿运行 `npx uao ...`**。发布前请使用本地克隆或打包 `.tgz`（详见 [安装与诊断指南](./docs/INSTALL.zh-CN.md)）。
@@ -265,6 +266,13 @@ node bin/uao.js proxy --upstream https://api.openai.com --port 8787 --provider o
 # 运行 10 场景零费用模拟 Benchmark
 node bin/uao.js benchmark
 
+# 花钱之前先检查发布基准计划（runs / costN12USD / 预算合计）
+node bin/uao.js plan check
+
+# 由该计划驱动的真实计费 A/B 跑测；--dry-run 零请求，只写 NDJSON 排期
+node bin/uao.js run --plan --dry-run
+node bin/uao.js run --plan benchmark/plan.full.json --output ./results/run.jsonl
+
 # 查看 JSONL Token 账本统计
 node bin/uao.js inspect-ledger ./data/ledger.jsonl
 
@@ -272,7 +280,7 @@ node bin/uao.js inspect-ledger ./data/ledger.jsonl
 node bin/uao.js uninstall --yes
 ```
 
-更新清单协议和镜像构建步骤见[更新通道说明](./docs/UPDATE.md)。`uao update` 不会自动运行。
+更新清单协议和镜像构建步骤见[更新通道说明](./docs/UPDATE.zh-CN.md)。`uao update` 不会自动运行。
 `--check` 只读取更新清单；`--channel alpha|stable` 选择更新通道
 （默认 alpha）；`--auto` 是脚本显式调用的无交互模式，不会启动后台更新器。更新源顺序在
 `src/cli/update-sources.js` 中配置：先静态镜像，再 GitHub Releases，按顺序回退。Git 快进更新或
@@ -370,7 +378,8 @@ tests/
 ├── integration/                     # 多框架模拟 Agent、HTTP 代理、Python 客户端与 Benchmark 集成测试
 ├── regression/                      # v1 旧模块兼容与回归测试
 └── benchmark/run-benchmark.mjs      # 10 场景零费用模拟 Benchmark 运行器
-scripts/                             # v1 原始验证脚本
+scripts/                             # 内部历史生产工具——不随 npm 包发布，请勿运行（见 scripts/README.zh-CN.md）
+tests/benchmark/empirical/results/   # 原始 Benchmark 运行输出——不随 npm 包发布
 docs/                                # 竞品审计、架构设计、Benchmark 规范与演进路线图
 ```
 
@@ -398,8 +407,9 @@ docs/                                # 竞品审计、架构设计、Benchmark �
 ## 真实计费实测结果（2026-11-28，OpenRouter）
 
 > **与上表的关系：** 上表是 SIMULATED（证明核算逻辑），本节是**真钱实测**（证明账单）。两套数字口径不同，不可混用。
-> 口径：方向性冒烟测试，每臂 n=1~2，不构成统计显著结论；省额全部来自上游实收 `usage.cost` 与自算「无缓存假设成本」，
-> **凡与上文重叠处以本文件开头那张表为准。** 本节是更早、更窄的一轮：12 轮编码 Agent、9 个模型。保留它是因为保真探针（`TRACE_ID` 召回）和「Kimi 输出贵 83×」这条教训只在这里有。
+> 口径：方向性冒烟测试，每臂 n=1~2，不构成统计显著结论；省额全部来自上游实收 `usage.cost` 与自算「无缓存假设成本」；**UAO 自己的 metrics 不参与核算**（代理路径上 `metrics.costComparison.steps` 恒为 0）。
+>
+> **重叠处已被取代：** 本节是更早、更窄的一轮：12 轮编码 Agent、9 个模型。与本文件开头 22 模型 7 轮表重叠之处，以开头那张表为准；对样本充分的模型，上方 Stage 2 一节又取代前两者。保留它是因为保真探针（`TRACE_ID` 召回）和「Kimi 输出贵 83×」这条教训只在这里有。
 
 场景：12 轮编码 Agent，3KB 静态 system，3 段 3.9KB `role:'tool'` 输出，第 10 轮追问第 2 段中的 `TRACE_ID`（信息保真探针）。
 每跑独立 nonce 冷启动，循环间交替 A/B 顺序。
@@ -490,4 +500,7 @@ npm run accept
 
 ## 开源协议
 
-MIT
+MIT——可以干什么，不可以干什么：
+
+**可以：** 商业使用、修改、私有部署、二次分发、嵌进闭源产品。保留版权声明与 `LICENSE`。
+**不可以：** 声称作者为你的产品背书；把"-50 %"当成任意模型/任意负载的通用保证；删掉 `LICENSE` 后声称原创；不重新测量就把本仓库的实测数据当成你产品的成绩。
