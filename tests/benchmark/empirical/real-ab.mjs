@@ -77,7 +77,9 @@ async function rpmGate() {
 }
 
 // ---- --no-thinking <form>: 关推理参数 (form 由 --probe-nothinking 探明后回填). kimi-k3 默认开推理是空 content 根因.
-const NO_THINKING = String(flag('no-thinking', '') || '').trim();
+// 2026-11-29 stage2 固化: 探针结果 enable_thinking=false -> hy4-flash HTTP 200 非空正文
+// (E:\AI\quota\probe2.log, cost=$0.000013/req, finish=stop, Fireworks 节点). 仅作用于 hy4-flash(见调用点).
+const NO_THINKING = String(flag('no-thinking', 'enable_thinking') || '').trim();
 const NO_THINKING_FORMS = ['enable_thinking', 'thinking_disabled', 'reasoning_effort_none'];
 if (NO_THINKING && !NO_THINKING_FORMS.includes(NO_THINKING)) {
   console.error(`Invalid --no-thinking "${NO_THINKING}" (valid forms: ${NO_THINKING_FORMS.join('|')}; run --probe-nothinking first to discover which one works)`);
@@ -89,6 +91,11 @@ function applyNoThinking(body) {
   if (NO_THINKING === 'enable_thinking') body.enable_thinking = false;
   else if (NO_THINKING === 'thinking_disabled') body.thinking = { type: 'disabled' };
   else if (NO_THINKING === 'reasoning_effort_none') { body.reasoning_effort = 'none'; delete body.reasoning; }
+}
+// 2026-11-29 hard-audit: no_thinking 元数据只在"该行真的被 applyNoThinking 改过"时记录。
+// 固化范围仅 tencent/hy4-flash(见 649 行调用点)，其余模型双臂保持原形 → 元数据记 null。
+function noThinkingFor(model) {
+  return NO_THINKING && model === 'tencent/hy4-flash' ? NO_THINKING : null;
 }
 
 // ---- vendor routing: single source of truth, one table (no scattered literals) ----
@@ -643,7 +650,8 @@ async function runOne({ model, arm, cycle, upstreamUrl, authHeader, budget }) {
       const body = { model, messages: msgs, max_tokens: MAXTOK, usage: { include: true } };
       if (EFFORT) body.reasoning = { effort: EFFORT };
       if (lockedProv) body.provider = { order: [lockedProv], allow_fallbacks: false };
-      applyNoThinking(body); // kimi-k3 类默认开推理 → 按探明的 form 关掉
+      // 2026-11-29 scope: 仅 hy4-flash 适用(探针固化 enable_thinking), 其余模型双臂保持原形, 防开关污染 A/B.
+      if (noThinkingFor(model)) applyNoThinking(body); // 仅 hy4-flash 生效；元数据与请求体走同一判定
 
       const t0 = Date.now();
       let res; let j; let content = ''; let emptyRetry = 0; let reasoningRetried = false;
@@ -725,7 +733,7 @@ async function runOne({ model, arm, cycle, upstreamUrl, authHeader, budget }) {
       noCacheCost: judge.pr ? noCacheCost : null,
       balance: { before: bal0, after: bal1, before_usd: cnyToUsd(bal0), after_usd: cnyToUsd(bal1), error: balErr },
       tokensIn, tokensOut, cached, fail, correctness, quotaCorrectness, traceReply, quotaReply, truncated, turns: log.length, log,
-      fail_reason: failReason, no_thinking: NO_THINKING || null, rpm: RPM || null,
+      fail_reason: failReason, no_thinking: noThinkingFor(model), rpm: RPM || null,
       plan_runs_per_arm: PLAN ? runsFor(model) : null,
     };
   } finally {
@@ -916,7 +924,7 @@ function dryRunRow(model, arm, cycle, rev) {
     log: [],
     plan_runs_per_arm: runsFor(model),
     fail_reason: null,
-    no_thinking: NO_THINKING || null,
+    no_thinking: noThinkingFor(model),
     rpm: RPM || null,
   };
 }
