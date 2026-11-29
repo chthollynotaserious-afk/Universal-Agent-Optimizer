@@ -2,7 +2,7 @@
 
 # Universal Agent Optimizer 演进路线图（Roadmap）
 
-- **当前分支**：`feature/p2-5-cli-types-sdk`
+- **当前分支**：`uao/empirical-bench`
 - **基线版本**：`1.0.0`（Author Agent 生产提取参考版）
 - **演进原则**：先补齐基础设施与可测试性（P0），再落地核心差异化闭环（P1），最后扩展外部生态与 Proxy/SDK（P2）；全程保持旧 `Opt-1 ~ Opt-5` API 向后兼容。
 
@@ -39,5 +39,5 @@
 | **P2-1** | Single-Compressor Guard + 第三方插件框架 | `src/plugins/compression.js`、`src/plugins/external-optimizer.js`（`HeadroomPlugin`、`ContextCompressPlugin`、`RTKPlugin` 接口与熔断器） | 禁止同一内容重复压缩；Mock 服务不可用或超时时 100% 回退原文 | 已完成（Mock） |
 | **P2-2** | Local Proxy Mode | `src/proxy/server.js`：零依赖 Node HTTP 代理（`/v1/chat/completions`、`/v1/messages`、`/health`、`/metrics`） | 本地集成测试拦截标准请求并回写 Token Ledger | 已完成（Stub） |
 | **P2-3** | MCP & LangGraph 集成适配器 | `src/adapters/mcp.js`、`src/adapters/langgraph.js`（MCP 工具包装拦截 + LangGraph 节点/状态钩子） | 独立模拟测试验证工具结果保留与状态钩子调用 | 已完成 |
-| **P2-4** | 真实环境第三方对比 Benchmark（需用户提供 API Key / 外部服务后） | 在真实安装 Headroom / ContextPilot / context-compress 与可用 API 通道下采集 `empirical` 数据 | 生成可审计的真实对照报告 | 待开展（等待可用 API Key） |
-| **P2-5** | npm 包发布、CLI、类型声明与 Python 客户端 | ESM 包导出（`exports`）、TypeScript `.d.ts` 类型定义（`types/index.d.ts`）、CLI（`bin/uao.js`）与 Python 客户端（`python/uao_client.py`） | 干净环境 `npm pack` 安装、导出校验与 Python 代理集成测试通过 | 进行中（当前分支） |
+| **P2-4** | 真实环境第三方对比 Benchmark | 在真实安装 Headroom / ContextPilot / context-compress 与可用 API 通道下采集 `empirical` 数据 | 生成可审计的真实对照报告 | 用户决定暂缓；本次归档准备不执行 |
+| **P2-5** | npm 包、CLI、类型声明与 Python 客户端 | ESM 包导出（`exports`）、TypeScript `.d.ts`、CLI、Python 客户端及更新通道 | 干净环境打包安装、导出校验与 Python 代理集成测试通过 | 本地实现与验证完成；npm 包和 GitHub Release 尚未发布 |
