@@ -13,7 +13,7 @@
 Based on read-only verification of `src/bridge.js`, telemetry JSONL logs, and `.v4.jsonl.zstd` session files:
 
 1. **Confirmed #1 Structural Redundancy Source:**
-   - Across `91` wakes in `private:1587592535`, each wake appended `~16,011` chars (`~9,500` tokens) as a new `user/message`.
+   - Across `91` wakes in `user-A`, each wake appended `~16,011` chars (`~9,500` tokens) as a new `user/message`.
    - `12` session-static Layer B blocks (`8,416` chars, `~4,950` tokens, `52.6%` of the wake message) repeated identically `91` times, generating repeated Step-1 `cacheMiss` charges (`¥2.00/M`) and recurring `cacheHit` charges on every subsequent tool step while accelerating DSH Compaction.
 2. **Corrected 6 "False-Static" Misclassifications:**
    - `stickerLine` (`1,127` chars avg, 6 lengths), `styleLine` (4 lengths), `hygieneLine` (2 lengths), `memoryCardLine` (22 lengths), `memoryBookLine` (9 lengths), and `memoryLine`/`memoryStatus` (12 lengths with live timestamps/interaction counters) change dynamically per turn and **must stay in dynamic Layer C**.

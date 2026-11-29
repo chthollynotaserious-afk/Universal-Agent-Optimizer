@@ -4,19 +4,19 @@
 
 **项目**：本人 Agent / SurfCore / Bridge
 **阶段**：Phase 0（只读源码复核、真实 Trace 验证与 Phase 1 最小施工方案设计）
-**执行环境**：Google Antigravity（远端生产节点 `<author-agent-prod-host>:/home/ubuntu/surfcore` 零修改）
+**执行环境**：Google Antigravity（远端生产节点 `<prod-host>/surfcore` 零修改）
 **生成时间**：`2026-11-12T00:10:00Z`
 
 ---
 
 ## 一、执行摘要（Executive Summary）
 
-本次 Phase 0 专项审计在不修改任何生产代码、不重启任何服务的前提下，针对《`Agent_Static_Context_Optimization_Review_and_Execution_Plan.md`》提出的全部技术复核问题，直接基于线上部署的 `src/bridge.js`（SHA-256: `5effa20ff102cafec0e1c30a72b0651b3abb61f7ef71c35a2791733abd31d333`）、`context-telemetry-bridge.jsonl` 以及 DSH 会话原始落盘文件 `session.v4.jsonl.zstd` 完成了逐行核验。
+本次 Phase 0 专项审计在不修改任何生产代码、不重启任何服务的前提下，针对《`Agent_Static_Context_Optimization_Review_and_Execution_Plan.md`》提出的全部技术复核问题，直接基于线上部署的 `src/bridge.js`（文件快照已核验）、`context-telemetry-bridge.jsonl` 以及 DSH 会话原始落盘文件 `session.v4.jsonl.zstd` 完成了逐行核验。
 
 ### 核心复核结论
 
 1. **证实「唤醒提示词作为 `user/message` 每轮复利追加进会话历史」是第一大结构性冗余源**：
-   - 线上实测 `private:1587592535`（`session-5d062d1c...`，91 次唤醒）每次唤醒向 DSH 会话追加一条平均 **`16,011` 字符**（包装后落盘约 `16,187` 字符，`~9,500` Tokens）的 `user/message`。
+   - 线上实测 `user-A`（`session-001`，91 次唤醒）每次唤醒向 DSH 会话追加一条平均 **`16,011` 字符**（包装后落盘约 `16,187` 字符，`~9,500` Tokens）的 `user/message`。
    - 其中 **12 个会话级静态片段（B 层）** 合计 **`8,416` 字符（约 `4,950` Tokens，占整条唤醒消息的 `52.6%`）** 在同一会话的 91 次唤醒中逐字重复了 91 遍，不仅在每次唤醒的 Step 1 产生 `~4,950` Tokens 的高价 `cacheMiss`（¥2.00/M），而且一旦写入历史就在后续所有轮次的所有工具 Step 中被反复计费，并加速触发高昂的 DSH Compaction。
 2. **纠正了原初步分类中的 6 个「伪静态」陷阱（避免了直接按原表施工可能引发的严重功能退化）**：
    - **`stickerLine`（均值 `1,127` 字）后半段并非静态**：实测同一会话内出现 **6 种不同长度**（`868~1,161` 字），因为它读取 `stickerSessionPreferences.recentlyUsedIds(key)` 在每次发送表情包后动态重排候选池。若强行静态化会导致表情包失去轮换能力。
@@ -25,7 +25,7 @@
    - **`memoryLine` / `memoryStatus`（`0~1,358` 字，12 种长度）含实时 `（X分钟前）` 与递增 `（互动 N 次）`**：每轮都在变化，必须留在 C 层。
    - **`roleLine`（私聊 `4,692` 字 vs 群聊 `5,076` 字）和 `adminLine`（`0` 或 `147` 字 + 称呼偏好）依赖场景、配置与运行时文件**：不能塞进全局写死的 `agent.cordis.yml` System Prompt，而应作为 **B 层（会话级静态块 `[SESSION_STATIC_CONTEXT]`）** 通过全文 SHA-256 指纹动态锚定。
 3. **首次在真实 Trace 中捕获到「DSH Compaction 抹除早期 `user/message` 并引发 Step 2 `94,979` `cacheMiss` 缓存击穿」的完整证据链**：
-   - 在 `private:1587592535` Turn 95（`w_1794440287561_3`）中，Step 1 总输入达到 `224,797` Tokens（`cacheHit: 214,656`），随即在 Step 1 与 Step 2 之间触发了 DSH `compaction/start` (`seq:7800`) -> `compaction/summary` (`seq:7802`) -> `compaction/end` (`seq:7804`)。
+   - 在 `user-A` Turn 95（`wake-001`）中，Step 1 总输入达到 `224,797` Tokens（`cacheHit: 214,656`），随即在 Step 1 与 Step 2 之间触发了 DSH `compaction/start` (`seq:7800`) -> `compaction/summary` (`seq:7802`) -> `compaction/end` (`seq:7804`)。
    - Compaction 将早期历史替换为 `<compacted-summary>` (`seq:7803`)，导致紧随其后的 **Step 2 仅剩 `system/message + tools[]`（`39,296` Tokens）命中缓存，而 `<compacted-summary>` 及其后的历史消息产生了高达 `94,979` Tokens 的单步 `cacheMiss`**！
    - **这一实证直接回答了评审文档 2.1-Q4 与 5.2-Item 3**：DSH Compaction **确实会裁掉**首轮注入的 `user/message` 原文！因此 Phase 1 状态机**必须在 `pumpMux` 中监听 `compaction/start|summary|end` 事件并自动清空 `staticContextState`，在下一轮强制重注一次完整静态块**。
 
@@ -59,13 +59,13 @@
 
 ## 三、Phase 0 全套交付物清单
 
-所有报告均已生成于独立研究目录 `e:\AI\Google\Antigravity\Workspace\research\author-agent-static-context-phase0\`：
+所有报告均已生成于独立研究目录 `<workspace>/research/phase0/`：
 
 1. [`CONTEXT_ASSEMBLY_MAP.md`](./CONTEXT_ASSEMBLY_MAP.md)：完整上下文组装调用链与私聊/群聊真实请求 55 段落偏移映射表。
 2. `STATIC_DYNAMIC_CLASSIFICATION.md`：全量 43 个片段的作用域、动态性实测 (`uniqueValuesCount`)、6 项伪静态纠偏与 A/B/C 迁移结论。
 3. [`KV_CACHE_VALIDATION.md`](./KV_CACHE_VALIDATION.md)：KV Cache 机制验证、Turn 95 Step 1~36 完整缓存轨迹与 Compaction `94,979` `cacheMiss` 击穿实证。
 4. `SESSION_STATE_AND_RECOVERY.md`：`staticContextState` 状态机设计、全文哈希绑定、Compaction 自动重注与重启恢复机制。
-5. `PHASE1_IMPLEMENTATION_PLAN.md`：最小、可回滚的 Phase 1 单私聊（`private:1587592535`）施工单（仅改动 `src/bridge.js` 单文件约 55 行 + `config.json` 开关）。
+5. `PHASE1_IMPLEMENTATION_PLAN.md`：最小、可回滚的 Phase 1 单私聊（`user-A`）施工单（仅改动 `src/bridge.js` 单文件约 55 行 + `config.json` 开关）。
 6. `REGRESSION_TEST_REPORT.md`：8 大场景回归测试矩阵与一键验收脚本。
 7. `TOKEN_COST_BEFORE_AFTER.md`：`Europe/London` 自然日同口径优化前后对照基线表。
 8. `ROLLBACK_PLAN.md`：精确到文件 SHA-256 与一键回滚指令的回滚方案。
@@ -76,4 +76,4 @@
 ## 四、下一步执行请示（等待负责人审批）
 
 Phase 0 只读技术复核已全部完成，生产环境保持零修改。
-请审阅 `PHASE1_IMPLEMENTATION_PLAN.md`：如确认无误，请指示**「批准执行 Phase 1 单私聊实验」**，我将立即备份生产文件、仅针对 `private:1587592535` 开启 `socialV2.staticContext` 去重开关，并采集实测前后对比数据与回归测试结果向您汇报。
+本报告列出 Phase 1 单私聊试验方案及其执行边界；实施需经单独审批。

@@ -5,15 +5,15 @@
 ## 1. 部署基线与文件指纹（只读审计快照）
 
 - **审计时间**：`2026-11-12T00:03:00Z`（`Europe/London` 同为 `00:03:00`）
-- **生产主机与路径**：`<author-agent-prod-host>:/home/ubuntu/surfcore`
-- **版本说明**：`/home/ubuntu/surfcore` 为非 `.git` 部署目录（`package.json` 版本号 `0.8.8`），以目标文件 SHA-256 哈希作为精确版本锚点：
+- **生产主机与路径**：`<prod-host>/surfcore`
+- **版本说明**：`<prod-host>/surfcore` 为非 `.git` 部署目录（`package.json` 版本号 `0.8.8`）；目标文件快照已核验，精确哈希不公开：
 
-| 文件路径 | SHA-256 | 行数 / 说明 |
+| 文件路径 | 核验状态 | 行数 / 说明 |
 |---|---|---|
-| `/home/ubuntu/surfcore/src/bridge.js` | `5effa20ff102cafec0e1c30a72b0651b3abb61f7ef71c35a2791733abd31d333` | `22,718` 行，主桥接进程（`PID 182413`） |
-| `/home/ubuntu/surfcore/config.json` | `3006c362676d106e2bad29493bdf477eeeab82200cb8a673a319b4cb8c4cca45` | 生产运行配置 |
-| `/home/ubuntu/surfcore/dsh/agent-presets/qq-chat-v2/agent.cordis.yml` | `3f20f1a2c86ed550997f14732ae5a1b898f4906d54f2a9ca554048fc79299cb0` | 二代 QQ 预设与 `compaction` 配置 |
-| `/home/ubuntu/surfcore/plugins/surfcore/qq-tool-restrict.mjs` | `1e863ab66a0f3057c0091af092e40887e97b8dd5d4bfed941628359d1d53d505` | DSH `agent/Instruction` 与 `agent/Tool` 注入插件 |
+| `<prod-host>/surfcore/src/bridge.js` | 已核验 | `22,718` 行，主桥接进程 |
+| `<prod-host>/surfcore/config.json` | 已核验 | 生产运行配置 |
+| `<prod-host>/surfcore/dsh/agent-presets/qq-chat-v2/agent.cordis.yml` | 已核验 | 二代 QQ 预设与 `compaction` 配置 |
+| `<prod-host>/surfcore/plugins/surfcore/qq-tool-restrict.mjs` | 已核验 | DSH `agent/Instruction` 与 `agent/Tool` 注入插件 |
 
 ---
 
@@ -37,7 +37,7 @@ flowchart TD
 - **会话创建入口**：`ensureSession(key, mode)`（`src/bridge.js:12217-12253`）：
   ```js
   const created = await api.sessions.create({
-    cwd: AGENT_WORKDIR, // /srv/agent/data/state/agents
+    cwd: AGENT_WORKDIR, // <prod-host>/agent/data/state/agents
     agentPreset: presetForMode(effectiveMode), // reserved2 -> 'qq-chat-v2'
   });
   ```
@@ -100,22 +100,22 @@ flowchart TD
 
 ## 3. 真实请求级组装明细与段落偏移表（私聊 1 条 + 群聊 1 条）
 
-以下两条 Trace 直接提取自线上 `/srv/agent/data/state/context-telemetry-bridge.jsonl` 与对应的 DSH 会话文件 `/home/ubuntu/.dsh/sessions/--srv-agent-data-state-agents--/<sessionId>/session.v4.jsonl.zstd`。
+以下两条 Trace 直接提取自线上 `<prod-host>/agent/data/state/context-telemetry-bridge.jsonl` 与对应的 DSH 会话文件 `<prod-host>/.dsh/sessions/<agent-state>/<sessionId>/session.v4.jsonl.zstd`。
 
-### 3.1 私聊真实 Trace：`private:1587592535`（`wakeId: w_1794440287561_3`，Turn 95）
+### 3.1 私聊真实 Trace：`user-A`（`wakeId: wake-001`，Turn 95）
 
-- **会话 ID**：`session-5d062d1c-b11c-4cec-869f-7db1148cf4e0`
-- **唤醒时间**：`1794440287564`（`2026-11-11 23:38:07 UTC`）
+- **会话 ID**：`session-001`
+- **相对会话起点**：`t=0`（约 `2026-11-11 23:38 UTC`）
 - **唤醒原因**：`reason = "owner"`
 - **遥测记录长度（包装前）**：`promptChars = 16,866`（其中 `base = 14,728`，`snapshot = 1,622`）
 - **DSH `user/message` 落盘总长度（包装后）**：`17,042` 字符（`= 16,866 + 32 [当前时间+换行] + 144 [身份来源尾注]`）
-- **Step 1 模型调用 (`ts: 1794440292482`)**：
+- **Step 1 模型调用（相对时间 `+4,918ms`）**：
   - `cacheHit = 214,656` Tokens
   - `cacheMiss = 9,620` Tokens
   - `output = 521` Tokens
   - `totalTokens = 224,797` Tokens
 
-#### 私聊 `user/message` 内 55 个段落的真实顺序与字符偏移（提取自 `session-5d062d1c...v4.jsonl.zstd`）
+#### 私聊 `user/message` 内 55 个段落的真实顺序与字符偏移（提取自 `session-001.v4.jsonl.zstd`）
 
 | 序号 | 段落标题 (`【...】`) | 对应源码变量 / 函数 | 起始 Offset | 段落字符数 | 归属层级 |
 |---:|---|---|---:|---:|---|
@@ -157,14 +157,14 @@ flowchart TD
 
 ---
 
-### 3.2 群聊真实 Trace：`group:588475979`（`wakeId: w_1794440688264_4`，Turn 38）
+### 3.2 群聊真实 Trace：`group-A`（`wakeId: wake-002`，Turn 38）
 
-- **会话 ID**：`session-e70da340-3859-4445-adcc-7cc0f78c35d9`
-- **唤醒时间**：`1794440688272`（`2026-11-11 23:44:48 UTC`）
+- **会话 ID**：`session-002`
+- **相对会话起点**：`t=0`（约 `2026-11-11 23:44 UTC`）
 - **唤醒原因**：`reason = "poke"`
 - **遥测记录长度（包装前）**：`promptChars = 12,490`（其中 `base = 10,958`，`snapshot = 1,014`）
 - **DSH `user/message` 落盘总长度（包装后）**：`12,641` 字符（`= 12,490 + 32 [当前时间] + 2 [换行] + 117 [群聊身份来源尾注]`；当前 `state/qq-alignment-brief.txt` 为空故顶部未额外增加字符）
-- **Step 1 模型调用 (`ts: 1794440692118`)**：
+- **Step 1 模型调用（相对时间 `+3,846ms`）**：
   - `cacheHit = 115,584` Tokens
   - `cacheMiss = 7,170` Tokens
   - `output = 304` Tokens
@@ -186,6 +186,6 @@ flowchart TD
 |---|---|---|
 | **2.1-Q1** | DSH 会话中 System Prompt 与 `buildWakePromptV2` 的关系？ | **完全分离**：System Prompt 在 `api.sessions.create` 时由 `agent.cordis.yml` + `qq-tool-restrict.mjs` 生成一次，固定在 `messages[0]`；而 `buildWakePromptV2` 的产物在每次唤醒时通过 `api.sessions.prompt({ sessionId, mode: 'queue', content })` 作为**一条全新的 `user/message`** 追加到会话历史末尾。 |
 | **2.1-Q2** | `withSlangContext` 和 `withAlignmentContext` 在哪一层包上去？ | 在 `deliverPromptNow` 第 `16329` 行（`contextTelemetry.wake` 记录之后、`api.sessions.prompt` 调用之前）包在 `promptText` 最外层。`withSlangContext` 将 `【当前时间】` 置顶在 `user/message` 的 `offset 0`。 |
-| **2.1-Q3** | 同一 `sessionId` 多轮唤醒时，`buildWakePromptV2` 的静态块是否真的作为新的 `user/message` 永久留在会话历史里？ | **100% 证实**：在 `session-5d062d1c...v4.jsonl.zstd` 中，每次唤醒都新增一条 `12,672～19,059` 字符的 `user/message`（均值 `16,011` 字符），直到触发 DSH Compaction 前，每一轮的静态块都完整滞留在历史 `messages[]` 中。 |
+| **2.1-Q3** | 同一 `sessionId` 多轮唤醒时，`buildWakePromptV2` 的静态块是否真的作为新的 `user/message` 永久留在会话历史里？ | **100% 证实**：在 `session-001.v4.jsonl.zstd` 中，每次唤醒都新增一条 `12,672～19,059` 字符的 `user/message`（均值 `16,011` 字符），直到触发 DSH Compaction 前，每一轮的静态块都完整滞留在历史 `messages[]` 中。 |
 | **2.1-Q4** | 当 DSH 对会话做 Compaction 时，最早轮注入的 `user/message` 会不会被压缩或裁掉？ | **会被压缩裁掉（已由 `seq:7800-7806` 实测证实）**：DSH 在 `compaction/summary`（`seq:7802`）后，用一条 `<compacted-summary>`（`seq:7803`）+ `Current runtime context`（`seq:7806`）替换掉早期的原始 `user/message` 序列。因此若采用「会话首轮注入 `[SESSION_STATIC_CONTEXT]`」，**必须在监听到 `compaction/end`（或 `compaction/summary`）事件时将 `sessionStaticHash` 置空，在下一轮自动重新注入一次 `[SESSION_STATIC_CONTEXT]`**。 |
 | **2.1-Q5** | 如果把会话级静态内容只在该 `sessionId` 首轮注入一次，长会话（90+ 轮）后半程是否会衰减？ | **存在两类风险**：① **硬丢失风险**：DSH Compaction（约每 35～50 轮触发一次）会把首轮 `user/message` 压成摘要，导致精确规则与 `agentToken`/人设细节丢失；② **注意力稀释风险**：即便未触发 Compaction，相隔 30+ 轮（100k+ Tokens）的 `user/message` 对模型遵循度的约束力弱于近邻上下文。**解决方案**：Compaction 后强制重注 + 每满 `N` 轮（推荐 `N = 25` 轮）周期性刷新注入一次 `[SESSION_STATIC_CONTEXT]`。 |
