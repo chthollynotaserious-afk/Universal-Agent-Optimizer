@@ -43,9 +43,14 @@ export class CostTracker {
     let netSavings = 0;
     let observedCount = 0;
     let estimatedCount = 0;
+    let unknownCount = 0;
     let negativeCount = 0;
 
     for (const r of this.records) {
+      if (r.dataSource === 'UNKNOWN' || r.baselineCost === 'UNKNOWN' || r.optimizedTotalCost === 'UNKNOWN') {
+        unknownCount += 1;
+        continue;
+      }
       baselineCost += r.baselineCost;
       optimizedTotalCost += r.optimizedTotalCost;
       netSavings += r.netSavings;
@@ -58,6 +63,7 @@ export class CostTracker {
       steps: this.records.length,
       observedCount,
       estimatedCount,
+      unknownCount,
       negativeSavingsSteps: negativeCount,
       baselineCost,
       optimizedTotalCost,

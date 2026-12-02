@@ -6,6 +6,34 @@
 
 import { readFileSync } from 'node:fs';
 
+export const BILL_UNITS = Object.freeze([
+  'token',
+  'search_call',
+  'image',
+  'cache_storage',
+  'discount',
+]);
+
+export const PRICE_SOURCES = Object.freeze([
+  'official_page',
+  'bill_verified',
+  'bill_inferred',
+  'source_code_unverified',
+  'custom',
+]);
+
+export const CN_PUBLIC_HOLIDAYS_2026 = Object.freeze([
+  '2026-01-01', '2026-01-02', '2026-01-03',
+  '2026-02-15', '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19',
+  '2026-02-20', '2026-02-21', '2026-02-22', '2026-02-23',
+  '2026-04-04', '2026-04-05', '2026-04-06',
+  '2026-05-01', '2026-05-02', '2026-05-03', '2026-05-04', '2026-05-05',
+  '2026-06-19', '2026-06-20', '2026-06-21',
+  '2026-09-25', '2026-09-26', '2026-09-27',
+  '2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04',
+  '2026-10-05', '2026-10-06', '2026-10-07',
+]);
+
 export const ZERO_BUCKETS = Object.freeze({
   cacheMiss: 0,
   cacheHit: 0,
@@ -14,114 +42,225 @@ export const ZERO_BUCKETS = Object.freeze({
   reasoning: 0,
 });
 
-const USD_TO_CNY_APPROX = 7.2;
-
 function per1M(cacheMiss, cacheHit, output, { cacheWrite = cacheMiss, reasoning = output } = {}) {
   return { cacheMiss, cacheHit, cacheWrite, output, reasoning };
 }
 
 export const DEFAULT_PRICE_TABLE = {
-  version: '2026-11-14-universal-v1',
+  version: '2026-12-02-universal-v2',
+  price_version: '2026-12-02-universal-v2',
+  effective_from: '2026-11-14',
+  source: 'official_page',
   currency: 'USD',
   symbol: '$',
   unit: 'per_1m_tokens',
+  timezone: 'UTC',
   peakMultiplier: 1,
   peakWindows: [],
   peakWeekdays: [],
   holidays: [],
   defaultModel: 'deepseek-chat',
+  unitPrices: {
+    search_call: {},
+    image: {},
+    cache_storage: {},
+    discount: {},
+  },
   models: {
-    // DeepSeek (USD standard; peak/off-peak can be configured per table)
+    // DeepSeek (USD standard; peak/off-peak can be configured per table or model schedule)
     'deepseek-chat': {
       label: 'DeepSeek Chat / V3',
       provider: 'deepseek',
+      effective_from: '2026-11-14',
+      source: 'official_page',
+      currency: 'USD',
       off: per1M(0.27, 0.07, 1.10),
     },
     'deepseek-flash': {
-      label: 'DeepSeek Flash (CNY-compat alias)',
+      label: 'DeepSeek Flash (USD public reference)',
       provider: 'deepseek',
-      off: per1M(1.0 / USD_TO_CNY_APPROX, 0.25 / USD_TO_CNY_APPROX, 4.0 / USD_TO_CNY_APPROX),
-      peak: per1M(2.0 / USD_TO_CNY_APPROX, 0.5 / USD_TO_CNY_APPROX, 8.0 / USD_TO_CNY_APPROX),
+      effective_from: '2026-11-04',
+      source: 'official_page',
+      currency: 'USD',
+      off: per1M(0.15, 0.003, 0.60),
+    },
+    'deepseek-v4-pro': {
+      label: 'DeepSeek V4 Pro (USD public reference)',
+      provider: 'deepseek',
+      effective_from: '2026-11-04',
+      source: 'official_page',
+      currency: 'USD',
+      off: per1M(0.625, 0.021, 1.875),
     },
     'deepseek-reasoner': {
       label: 'DeepSeek Reasoner (R1)',
       provider: 'deepseek',
+      effective_from: '2026-11-14',
+      source: 'official_page',
+      currency: 'USD',
       off: per1M(0.55, 0.14, 2.19),
     },
     // OpenAI
     'gpt-4o': {
       label: 'OpenAI GPT-4o',
       provider: 'openai',
+      effective_from: '2026-11-14',
+      source: 'official_page',
+      currency: 'USD',
       off: per1M(2.50, 1.25, 10.00),
     },
     'gpt-4o-mini': {
       label: 'OpenAI GPT-4o mini',
       provider: 'openai',
+      effective_from: '2026-11-14',
+      source: 'official_page',
+      currency: 'USD',
       off: per1M(0.15, 0.075, 0.60),
     },
     'gpt-4.1': {
       label: 'OpenAI GPT-4.1',
       provider: 'openai',
+      effective_from: '2026-11-14',
+      source: 'official_page',
+      currency: 'USD',
       off: per1M(2.00, 0.50, 8.00),
     },
     'o3-mini': {
       label: 'OpenAI o3-mini',
       provider: 'openai',
+      effective_from: '2026-11-14',
+      source: 'official_page',
+      currency: 'USD',
       off: per1M(1.10, 0.55, 4.40),
     },
     // Anthropic (cacheWrite carries 1.25x 5-min write surcharge; cacheHit carries 0.1x discount)
     'claude-sonnet-4': {
       label: 'Anthropic Claude Sonnet 4',
       provider: 'anthropic',
+      effective_from: '2026-11-14',
+      source: 'official_page',
+      currency: 'USD',
       off: per1M(3.00, 0.30, 15.00, { cacheWrite: 3.75 }),
     },
     'claude-3-5-haiku': {
       label: 'Anthropic Claude 3.5 Haiku',
       provider: 'anthropic',
+      effective_from: '2026-11-14',
+      source: 'official_page',
+      currency: 'USD',
       off: per1M(0.80, 0.08, 4.00, { cacheWrite: 1.00 }),
     },
     'claude-opus-4': {
       label: 'Anthropic Claude Opus 4',
       provider: 'anthropic',
+      effective_from: '2026-11-14',
+      source: 'official_page',
+      currency: 'USD',
       off: per1M(15.00, 1.50, 75.00, { cacheWrite: 18.75 }),
     },
     // Google Gemini
     'gemini-2.5-flash': {
       label: 'Google Gemini 2.5 Flash',
       provider: 'gemini',
+      effective_from: '2026-11-14',
+      source: 'official_page',
+      currency: 'USD',
       off: per1M(0.15, 0.0375, 0.60, { reasoning: 3.50 }),
     },
     'gemini-2.5-pro': {
       label: 'Google Gemini 2.5 Pro',
       provider: 'gemini',
+      effective_from: '2026-11-14',
+      source: 'official_page',
+      currency: 'USD',
       off: per1M(1.25, 0.3125, 10.00),
     },
     // Local / Free
     'local-llm': {
       label: 'Local Self-Hosted LLM',
       provider: 'local',
+      effective_from: '2026-11-14',
+      source: 'official_page',
+      currency: 'USD',
       off: per1M(0, 0, 0),
     },
   },
 };
 
 /**
- * Legacy CNY price table compatible with original Denia DeepSeek off-peak/peak schedule (00:00-08:00 off-peak, else 2x).
+ * Public CNY DeepSeek schedule with explicit Asia/Shanghai timezone and public CN holidays.
  */
-export const LEGACY_CNY_PRICE_TABLE = {
-  version: '2026-11-11-cny-legacy',
+export const CNY_DEEPSEEK_PRICE_TABLE = {
+  version: '2026-11-04-deepseek-cny',
+  price_version: '2026-11-04-deepseek-cny',
+  effective_from: '2026-11-04',
+  source: 'official_page',
   currency: 'CNY',
   symbol: '¥',
   unit: 'per_1m_tokens',
+  timezone: 'Asia/Shanghai',
+  peakMultiplier: 2,
+  peakWindows: ['09:00-12:00', '14:00-18:00'],
+  peakWeekdays: [1, 2, 3, 4, 5],
+  holidays: CN_PUBLIC_HOLIDAYS_2026,
+  defaultModel: 'deepseek-flash',
+  unitPrices: {
+    search_call: {},
+    image: {},
+    cache_storage: {},
+    discount: {},
+  },
+  models: {
+    'deepseek-flash': {
+      label: 'DeepSeek Flash (CNY)',
+      provider: 'deepseek',
+      effective_from: '2026-11-04',
+      source: 'official_page',
+      currency: 'CNY',
+      off: per1M(1.0, 0.02, 4.0),
+    },
+    'deepseek-v4-pro': {
+      label: 'DeepSeek V4 Pro (CNY)',
+      provider: 'deepseek',
+      effective_from: '2026-11-04',
+      source: 'official_page',
+      currency: 'CNY',
+      off: per1M(4.5, 0.15, 13.5),
+    },
+  },
+};
+
+/**
+ * Legacy CNY price table preserved for backward compatibility with existing tests.
+ * Uses timezone: 'local' to match historical local-time callers; new tables should specify an IANA timezone.
+ */
+export const LEGACY_CNY_PRICE_TABLE = {
+  version: '2026-11-11-cny-legacy',
+  price_version: '2026-11-11-cny-legacy',
+  effective_from: '2026-11-11',
+  source: 'official_page',
+  currency: 'CNY',
+  symbol: '¥',
+  unit: 'per_1m_tokens',
+  timezone: 'local',
   peakMultiplier: 2,
   peakWindows: ['08:00-24:00'],
   peakWeekdays: [0, 1, 2, 3, 4, 5, 6],
   holidays: [],
   defaultModel: 'deepseek-flash',
+  unitPrices: {
+    search_call: {},
+    image: {},
+    cache_storage: {},
+    discount: {},
+  },
   models: {
     'deepseek-flash': {
       label: 'DeepSeek Flash (CNY)',
       provider: 'deepseek',
+      effective_from: '2026-11-11',
+      source: 'official_page',
+      currency: 'CNY',
       off: per1M(1.0, 0.25, 4.0),
       peak: per1M(2.0, 0.5, 8.0),
     },
@@ -240,7 +379,70 @@ export function totalTokensOf(buckets) {
     + (Number(buckets.reasoning) || 0);
 }
 
+const WEEKDAY_MAP = Object.freeze({
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+});
+
+const tzFormatters = new Map();
+function getTzFormatter(timeZone) {
+  let fmt = tzFormatters.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    });
+    tzFormatters.set(timeZone, fmt);
+  }
+  return fmt;
+}
+
+function zonedParts(ts, timeZone = 'UTC') {
+  const d = new Date(Number.isFinite(Number(ts)) ? Number(ts) : Date.now());
+  if (timeZone === 'local') {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return {
+      dateStr: `${y}-${m}-${day}`,
+      weekday: d.getDay(),
+      hour: d.getHours(),
+      minute: d.getMinutes(),
+    };
+  }
+  const parts = {};
+  for (const p of getTzFormatter(timeZone).formatToParts(d)) {
+    if (p.type !== 'literal') parts[p.type] = p.value;
+  }
+  const rawHour = Number(parts.hour);
+  return {
+    dateStr: `${parts.year}-${parts.month}-${parts.day}`,
+    weekday: WEEKDAY_MAP[parts.weekday] ?? d.getUTCDay(),
+    hour: rawHour === 24 ? 0 : rawHour,
+    minute: Number(parts.minute) || 0,
+  };
+}
+
 function parseWindow(win) {
+  if (Array.isArray(win) && win.length >= 2) {
+    const startH = Number(win[0]);
+    const endH = Number(win[1]);
+    if (Number.isFinite(startH) && Number.isFinite(endH)) {
+      return { startMin: startH * 60, endMin: endH * 60 };
+    }
+    return null;
+  }
   const m = /^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/.exec(String(win || '').trim());
   if (!m) return null;
   return {
@@ -249,13 +451,24 @@ function parseWindow(win) {
   };
 }
 
-export function isPeakAt(at = Date.now(), table = DEFAULT_PRICE_TABLE) {
-  const windows = Array.isArray(table?.peakWindows) ? table.peakWindows : [];
+export function isPeakAt(at = Date.now(), table = DEFAULT_PRICE_TABLE, scheduleOverride = null) {
+  const cfg = scheduleOverride ? { ...table, ...scheduleOverride } : (table || DEFAULT_PRICE_TABLE);
+  const windows = Array.isArray(cfg?.peakWindows) ? cfg.peakWindows : [];
   if (windows.length === 0) return false;
-  const d = new Date(Number(at) || Date.now());
-  const weekdays = Array.isArray(table?.peakWeekdays) ? table.peakWeekdays : [0, 1, 2, 3, 4, 5, 6];
-  if (weekdays.length > 0 && !weekdays.includes(d.getDay())) return false;
-  const mins = d.getHours() * 60 + d.getMinutes();
+
+  const timezone = typeof cfg?.timezone === 'string' && cfg.timezone.trim()
+    ? cfg.timezone.trim()
+    : 'UTC';
+  const { dateStr, weekday, hour, minute } = zonedParts(at, timezone);
+
+  const holidays = Array.isArray(cfg?.holidays) ? cfg.holidays : [];
+  if (holidays.includes(dateStr)) return false;
+
+  const rawWeekdays = Array.isArray(cfg?.peakWeekdays) ? cfg.peakWeekdays : [0, 1, 2, 3, 4, 5, 6];
+  const weekdays = rawWeekdays.map((w) => (Number(w) === 7 ? 0 : Number(w)));
+  if (weekdays.length > 0 && !weekdays.includes(weekday)) return false;
+
+  const mins = hour * 60 + minute;
   for (const w of windows) {
     const parsed = parseWindow(w);
     if (!parsed) continue;
@@ -446,9 +659,9 @@ export function applyProvider(entry, model, provider) {
   return { entry: mostConservativeNode(entry), providerResolved: false };
 }
 
-function resolveModelEntry(model, table = DEFAULT_PRICE_TABLE, provider = null) {
-  const r = resolveBase(model, table);
-  if (r.unknownModel) return r;
+function resolveModelEntry(model, table = DEFAULT_PRICE_TABLE, provider = null, opts = {}) {
+  const r = resolveBase(model, table, opts);
+  if (r.unknownModel && !r.entry) return r;
   const a = applyProvider(r.entry, model, provider);
   // Billing must agree with judging. When the provider is unknown, applyProvider already handed back
   // the most cache-discounting node (mostConservativeNode) so the profile resolver stays prefix-safe;
@@ -459,10 +672,10 @@ function resolveModelEntry(model, table = DEFAULT_PRICE_TABLE, provider = null) 
     : { ...r, entry: a.entry };
 }
 
-function resolveBase(model, table = DEFAULT_PRICE_TABLE) {
+function resolveBase(model, table = DEFAULT_PRICE_TABLE, opts = {}) {
   const models = effectiveModels(table?.models || DEFAULT_PRICE_TABLE.models);
   const key = String(model || '').trim();
-  if (key && models[key]) return { entry: models[key], estimated: false };
+  if (key && models[key]) return { entry: models[key], estimated: false, priceStatus: 'known' };
 
   if (key) {
     const tagMatch = /:([a-z0-9._-]+)$/i.exec(key);
@@ -473,9 +686,13 @@ function resolveBase(model, table = DEFAULT_PRICE_TABLE) {
         entry: {
           label: `${key} (Free tier)`,
           provider: vendor === 'google' ? 'gemini' : vendor,
+          effective_from: table?.effective_from || null,
+          source: 'official_page',
+          currency: table?.currency || 'USD',
           off: per1M(0, 0, 0),
         },
         estimated: false,
+        priceStatus: 'known',
       };
     }
 
@@ -486,7 +703,7 @@ function resolveBase(model, table = DEFAULT_PRICE_TABLE) {
 
     for (const candidate of [withoutTag, leaf, dotNormalizedLeaf]) {
       const exact = findExactCaseInsensitive(models, candidate);
-      if (exact) return { entry: exact, estimated: hasRoutingTag };
+      if (exact) return { entry: exact, estimated: hasRoutingTag, priceStatus: 'known' };
     }
 
     // Longest-key-first fuzzy match so specific variants (e.g. "gpt-4o-mini")
@@ -497,13 +714,13 @@ function resolveBase(model, table = DEFAULT_PRICE_TABLE) {
     for (const [candidate, entry] of sortedEntries) {
       const candLower = candidate.toLowerCase();
       if (needles.some((n) => n.startsWith(candLower))) {
-        return { entry, estimated: true };
+        return { entry, estimated: true, priceStatus: 'estimated' };
       }
     }
     for (const [candidate, entry] of sortedEntries) {
       const candLower = candidate.toLowerCase();
       if (needles.some((n) => n.includes(candLower))) {
-        return { entry, estimated: true };
+        return { entry, estimated: true, priceStatus: 'estimated' };
       }
     }
   }
@@ -511,21 +728,76 @@ function resolveBase(model, table = DEFAULT_PRICE_TABLE) {
   if (isPriceStrict()) {
     throw new Error(`UAO_PRICE_STRICT=1: no price entry for model "${key}"; inject one via UAO_PRICE_TABLE or a custom price table`);
   }
-  const fallbackKey = table?.defaultModel || 'deepseek-chat';
+
+  const explicitFallback = String(opts?.fallbackModel || process.env.UAO_PRICE_FALLBACK || '').trim();
+  if (explicitFallback) {
+    const fbEntry = findExactCaseInsensitive(models, explicitFallback);
+    if (fbEntry) {
+      return {
+        entry: fbEntry,
+        estimated: true,
+        unknownModel: true,
+        priceStatus: 'estimated',
+        fallbackModel: explicitFallback,
+      };
+    }
+  }
+
   return {
-    entry: models[fallbackKey] || Object.values(models)[0],
+    entry: null,
     estimated: Boolean(key),
     unknownModel: true,
+    priceStatus: 'UNKNOWN',
   };
 }
 
-export function ratesAt(model, at = Date.now(), table = DEFAULT_PRICE_TABLE, provider = null) {
-  const { entry, estimated, unknownModel = false } = resolveModelEntry(model, table, provider);
-  const peak = isPeakAt(at, table);
-  const base = entry?.off || per1M(0, 0, 0);
-  const mult = peak ? (Number(table?.peakMultiplier) || 1) : 1;
-  const selected = peak && entry?.peak
-    ? entry.peak
+export function ratesAt(model, at = Date.now(), table = DEFAULT_PRICE_TABLE, provider = null, opts = {}) {
+  const {
+    entry,
+    estimated,
+    unknownModel = false,
+    priceStatus = 'known',
+    fallbackModel = null,
+  } = resolveModelEntry(model, table, provider, opts);
+
+  const tableVersion = table?.price_version || table?.version || 'UNKNOWN';
+  const tableCurrency = table?.currency || 'UNKNOWN';
+  const schedule = entry?.schedule ? { ...table, ...entry.schedule } : table;
+  const timezone = (typeof schedule?.timezone === 'string' && schedule.timezone.trim())
+    ? schedule.timezone.trim()
+    : 'UTC';
+
+  if (!entry || priceStatus === 'UNKNOWN') {
+    return {
+      tier: 'unknown',
+      estimated: Boolean(estimated),
+      unknownModel: true,
+      priceStatus: 'UNKNOWN',
+      currency: tableCurrency,
+      price_version: tableVersion,
+      effective_from: null,
+      source: 'UNKNOWN',
+      timezone,
+      cacheMiss: null,
+      cacheHit: null,
+      cacheWrite: null,
+      output: null,
+      reasoning: null,
+    };
+  }
+
+  const peak = isPeakAt(at, schedule);
+  const base = entry.off || per1M(0, 0, 0);
+  const mult = peak ? (Number(schedule?.peakMultiplier) || 1) : 1;
+  const peakEntry = peak && entry.peak ? entry.peak : null;
+  const selected = peakEntry
+    ? {
+        cacheMiss: peakEntry.cacheMiss ?? base.cacheMiss * mult,
+        cacheHit: peakEntry.cacheHit ?? base.cacheHit * mult,
+        cacheWrite: peakEntry.cacheWrite ?? (base.cacheWrite ?? base.cacheMiss) * mult,
+        output: peakEntry.output ?? base.output * mult,
+        reasoning: peakEntry.reasoning ?? (base.reasoning ?? base.output) * mult,
+      }
     : {
         cacheMiss: base.cacheMiss * mult,
         cacheHit: base.cacheHit * mult,
@@ -537,13 +809,20 @@ export function ratesAt(model, at = Date.now(), table = DEFAULT_PRICE_TABLE, pro
     tier: peak ? 'peak' : 'off',
     estimated,
     unknownModel,
+    priceStatus,
+    ...(fallbackModel ? { fallbackModel } : {}),
+    currency: entry.currency || tableCurrency,
+    price_version: entry.price_version || tableVersion,
+    effective_from: entry.effective_from || table?.effective_from || null,
+    source: entry.source || table?.source || 'official_page',
+    timezone,
     ...selected,
   };
 }
 
-export function priceUsage(rawUsage, { model, at = Date.now(), table = DEFAULT_PRICE_TABLE, provider = null } = {}) {
+export function priceUsage(rawUsage, { model, at = Date.now(), table = DEFAULT_PRICE_TABLE, provider = null, fallbackModel = null } = {}) {
   const buckets = normalizeUsage(rawUsage);
-  const rates = ratesAt(model, at, table, provider);
+  const rates = ratesAt(model, at, table, provider, { fallbackModel });
   const scale = 1 / 1_000_000;
 
   const rawCostVal = rawUsage && typeof rawUsage === 'object'
@@ -556,27 +835,150 @@ export function priceUsage(rawUsage, { model, at = Date.now(), table = DEFAULT_P
     && Number(rawCostVal) >= 0;
   const upstreamCost = hasUpstreamCost ? Number(rawCostVal) : null;
 
+  if (!hasUpstreamCost && rates.priceStatus === 'UNKNOWN') {
+    return {
+      bill_unit: 'token',
+      currency: rates.currency,
+      price_version: rates.price_version,
+      buckets,
+      rates,
+      cost: {
+        cacheMiss: 'UNKNOWN',
+        cacheHit: 'UNKNOWN',
+        cacheWrite: 'UNKNOWN',
+        output: 'UNKNOWN',
+        reasoning: 'UNKNOWN',
+        total: 'UNKNOWN',
+        costSource: 'UNKNOWN',
+      },
+    };
+  }
+
   const cost = {
-    cacheMiss: upstreamCost === 0 ? 0 : buckets.cacheMiss * rates.cacheMiss * scale,
-    cacheHit: upstreamCost === 0 ? 0 : buckets.cacheHit * rates.cacheHit * scale,
-    cacheWrite: upstreamCost === 0 ? 0 : buckets.cacheWrite * rates.cacheWrite * scale,
-    output: upstreamCost === 0 ? 0 : buckets.output * rates.output * scale,
-    reasoning: upstreamCost === 0 ? 0 : buckets.reasoning * rates.reasoning * scale,
+    cacheMiss: upstreamCost === 0 ? 0 : buckets.cacheMiss * (rates.cacheMiss ?? 0) * scale,
+    cacheHit: upstreamCost === 0 ? 0 : buckets.cacheHit * (rates.cacheHit ?? 0) * scale,
+    cacheWrite: upstreamCost === 0 ? 0 : buckets.cacheWrite * (rates.cacheWrite ?? 0) * scale,
+    output: upstreamCost === 0 ? 0 : buckets.output * (rates.output ?? 0) * scale,
+    reasoning: upstreamCost === 0 ? 0 : buckets.reasoning * (rates.reasoning ?? 0) * scale,
     total: 0,
-    costSource: hasUpstreamCost ? 'upstream' : 'table',
+    costSource: hasUpstreamCost ? 'upstream' : (rates.priceStatus === 'estimated' ? 'estimated' : 'table'),
   };
   const tableTotal = cost.cacheMiss + cost.cacheHit + cost.cacheWrite + cost.output + cost.reasoning;
   cost.total = hasUpstreamCost ? upstreamCost : tableTotal;
-  return { buckets, rates, cost };
+  return {
+    bill_unit: 'token',
+    currency: rates.currency,
+    price_version: rates.price_version,
+    buckets,
+    rates,
+    cost,
+  };
+}
+
+function unknownBillResult(billUnit, item, table, reason) {
+  return {
+    bill_unit: billUnit,
+    key: item?.sku || item?.model || item?.key || 'unknown',
+    currency: item?.currency || table?.currency || 'UNKNOWN',
+    price_version: table?.price_version || table?.version || 'UNKNOWN',
+    cost: 'UNKNOWN',
+    dataSource: 'UNKNOWN',
+    unknownPrice: true,
+    reason,
+  };
+}
+
+/**
+ * Price a single billing item across independent bill_units:
+ *   token | search_call | image | cache_storage | discount
+ * Missing unit price or invalid quantity returns cost: 'UNKNOWN' (never 0).
+ */
+export function priceBillItem(item = {}, { at = Date.now(), table = DEFAULT_PRICE_TABLE, provider = null, fallbackModel = null } = {}) {
+  const billUnit = String(item?.bill_unit || 'token').trim();
+  if (!BILL_UNITS.includes(billUnit)) {
+    return unknownBillResult(billUnit, item, table, 'unsupported_bill_unit');
+  }
+  if (billUnit === 'token') {
+    return priceUsage(item?.usage ?? item, {
+      model: item?.model,
+      at,
+      table,
+      provider,
+      fallbackModel,
+    });
+  }
+
+  const version = table?.price_version || table?.version || 'UNKNOWN';
+  const currency = item?.currency || table?.currency || 'UNKNOWN';
+  const key = String(item?.sku || item?.model || item?.key || '').trim();
+
+  if (billUnit === 'discount') {
+    const rawAmt = item?.amount ?? item?.cost ?? item?.value;
+    const n = Number(rawAmt);
+    if (rawAmt === undefined || rawAmt === null || rawAmt === '' || !Number.isFinite(n)) {
+      return unknownBillResult('discount', item, table, 'missing_discount_amount');
+    }
+    return {
+      bill_unit: 'discount',
+      key: key || 'discount',
+      currency,
+      price_version: version,
+      cost: n > 0 ? -n : n,
+      dataSource: item?.source || 'table',
+      unknownPrice: false,
+    };
+  }
+
+  const unitMap = table?.unitPrices?.[billUnit] || {};
+  const entry = key ? unitMap[key] : null;
+  const rawPrice = item?.unitPrice ?? (typeof entry === 'number' ? entry : entry?.unitPrice);
+  const unitPrice = Number(rawPrice);
+  if (rawPrice === undefined || rawPrice === null || rawPrice === '' || !Number.isFinite(unitPrice) || unitPrice < 0) {
+    return unknownBillResult(billUnit, item, table, 'missing_unit_price');
+  }
+
+  let quantity = item?.quantity;
+  if (billUnit === 'cache_storage' && quantity === undefined && item?.tokens !== undefined && item?.hours !== undefined) {
+    const tok = Number(item.tokens);
+    const hrs = Number(item.hours);
+    if (Number.isFinite(tok) && tok >= 0 && Number.isFinite(hrs) && hrs >= 0) {
+      quantity = (tok / 1_000_000) * hrs;
+    }
+  }
+  const qty = Number(quantity);
+  if (quantity === undefined || quantity === null || quantity === '' || !Number.isFinite(qty) || qty < 0) {
+    return unknownBillResult(billUnit, item, table, 'missing_quantity');
+  }
+
+  return {
+    bill_unit: billUnit,
+    key: key || billUnit,
+    currency: (typeof entry === 'object' && entry?.currency) || currency,
+    price_version: (typeof entry === 'object' && entry?.price_version) || version,
+    effective_from: (typeof entry === 'object' && entry?.effective_from) || table?.effective_from || null,
+    source: (typeof entry === 'object' && entry?.source) || table?.source || 'official_page',
+    unitPrice,
+    quantity: qty,
+    cost: unitPrice * qty,
+    dataSource: 'table',
+    unknownPrice: false,
+  };
 }
 
 export function createPriceTable(overrides = {}) {
+  const version = overrides.price_version || overrides.version || DEFAULT_PRICE_TABLE.version;
   return {
     ...DEFAULT_PRICE_TABLE,
     ...overrides,
+    version,
+    price_version: version,
     models: {
       ...DEFAULT_PRICE_TABLE.models,
       ...(overrides.models || {}),
+    },
+    unitPrices: {
+      ...DEFAULT_PRICE_TABLE.unitPrices,
+      ...(overrides.unitPrices || {}),
     },
   };
 }

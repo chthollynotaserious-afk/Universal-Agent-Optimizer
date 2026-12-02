@@ -53,8 +53,10 @@ export class UniversalTokenLedger {
     metadata = null,
     ts = this.now(),
   }) {
-    const priced = priceUsage(usage, { model, at: ts, table: this.priceTable });
+    const priced = priceUsage(usage, { model, at: ts, table: this.priceTable, provider });
     const buckets = priced.buckets;
+    const safeOverhead = Math.max(0, Number(overheadCost) || 0);
+    const isUnknownCost = priced.cost.total === 'UNKNOWN' || !Number.isFinite(Number(priced.cost.total));
     const entry = {
       ts,
       agentId,
@@ -66,8 +68,10 @@ export class UniversalTokenLedger {
       step,
       buckets,
       cost: priced.cost,
-      overheadCost: Math.max(0, Number(overheadCost) || 0),
-      totalCost: priced.cost.total + Math.max(0, Number(overheadCost) || 0),
+      overheadCost: safeOverhead,
+      totalCost: isUnknownCost ? 'UNKNOWN' : priced.cost.total + safeOverhead,
+      costStatus: isUnknownCost ? 'UNKNOWN' : 'known',
+      price_version: priced.price_version,
       tier: priced.rates.tier,
       estimatedPrice: priced.cost.costSource === 'upstream' ? false : priced.rates.estimated,
       dataSource: observed ? 'observed' : 'estimated',
@@ -90,6 +94,7 @@ export class UniversalTokenLedger {
     let calls = 0;
     let observedCalls = 0;
     let estimatedCalls = 0;
+    let unknownCostCalls = 0;
     const byModel = new Map();
 
     for (const e of this.entries) {
@@ -100,12 +105,23 @@ export class UniversalTokenLedger {
       if (e.dataSource === 'observed') observedCalls += 1;
       else estimatedCalls += 1;
       buckets = addBuckets(buckets, e.buckets);
-      apiCost += e.cost.total;
-      overheadCost += e.overheadCost;
+      const entryApiCost = Number(e.cost?.total);
+      const entryTotalCost = Number(e.totalCost);
+      const unknownCost = e.cost?.total === 'UNKNOWN' || !Number.isFinite(entryApiCost);
+      if (unknownCost) {
+        unknownCostCalls += 1;
+      } else {
+        apiCost += entryApiCost;
+      }
+      overheadCost += Number(e.overheadCost) || 0;
 
-      const m = byModel.get(e.model) || { model: e.model, calls: 0, cost: 0, inputTokens: 0, outputTokens: 0 };
+      const m = byModel.get(e.model) || { model: e.model, calls: 0, unknownCostCalls: 0, cost: 0, inputTokens: 0, outputTokens: 0 };
       m.calls += 1;
-      m.cost += e.totalCost;
+      if (unknownCost || !Number.isFinite(entryTotalCost)) {
+        m.unknownCostCalls += 1;
+      } else {
+        m.cost += entryTotalCost;
+      }
       m.inputTokens += inputTokensOf(e.buckets);
       m.outputTokens += e.buckets.output + e.buckets.reasoning;
       byModel.set(e.model, m);
@@ -119,6 +135,7 @@ export class UniversalTokenLedger {
       calls,
       observedCalls,
       estimatedCalls,
+      unknownCostCalls,
       buckets,
       inputTokens,
       totalTokens,

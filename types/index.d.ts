@@ -520,3 +520,32 @@ export class RPMemoryAdapter {
   upsertNarrativeState(hostCtx?: Record<string, unknown>, narrativeState?: Record<string, unknown>, opts?: { sourceRefs?: string[]; reason?: string }): Promise<Record<string, unknown>>;
   prepareTurn(opts?: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
+
+export const BILL_UNITS: readonly ['token', 'search_call', 'image', 'cache_storage', 'discount'];
+export const PRICE_SOURCES: readonly string[];
+export const CN_PUBLIC_HOLIDAYS_2026: readonly string[];
+export const CNY_DEEPSEEK_PRICE_TABLE: PriceTable;
+export const EXECUTION_EFFICIENCY_MODES: readonly ['off', 'shadow', 'advisory'];
+
+export function isPeakAt(at?: number, table?: PriceTable, scheduleOverride?: Record<string, unknown> | null): boolean;
+export function priceBillItem(item: Record<string, unknown>, opts?: { at?: number; table?: PriceTable; provider?: string | null; fallbackModel?: string | null }): Record<string, unknown>;
+export function computeCacheRatios(opts?: { model?: string; provider?: string | null; at?: number; table?: PriceTable }): { readMultiplier: number | null; writeMultiplier: number | null; priceStatus: string };
+
+export class ToolExecutionCache {
+  constructor(opts?: { mode?: 'off' | 'shadow' | 'advisory'; defaultTtlMs?: number; maxEntries?: number });
+  lookup(opts?: Record<string, unknown>): Record<string, unknown>;
+  store(opts?: Record<string, unknown>): Record<string, unknown>;
+  invalidate(opts?: { workspaceId?: string | null; resourcePath?: string | null }): number;
+  getStats(): Record<string, unknown>;
+}
+
+export class ExecutionLoopDetector {
+  constructor(opts?: { mode?: 'off' | 'shadow' | 'advisory'; windowSize?: number; maxConsecutiveIdentical?: number; maxOscillationCycles?: number; maxRepeatedErrors?: number });
+  record(opts?: Record<string, unknown>): { detected: boolean; mode: string; kind: string | null; evidence: Record<string, unknown> | null };
+}
+
+export class ExecutionCheckpointStore {
+  constructor(opts?: { mode?: 'off' | 'shadow' | 'advisory'; defaultTtlMs?: number });
+  save(opts?: Record<string, unknown>): Record<string, unknown>;
+  restore(opts?: Record<string, unknown>): Record<string, unknown>;
+}

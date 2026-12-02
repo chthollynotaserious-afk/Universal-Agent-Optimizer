@@ -4,22 +4,35 @@
 
 export { UniversalAgentOptimizer } from './core/optimizer.js';
 export {
+  BILL_UNITS,
+  PRICE_SOURCES,
+  CN_PUBLIC_HOLIDAYS_2026,
   DEFAULT_PRICE_TABLE,
+  CNY_DEEPSEEK_PRICE_TABLE,
   LEGACY_CNY_PRICE_TABLE,
   ZERO_BUCKETS,
   normalizeUsage,
   priceUsage,
+  priceBillItem,
   ratesAt,
+  isPeakAt,
   createPriceTable,
 } from './core/model-prices.js';
 export {
   PROVIDER_CACHE_PROFILES,
+  computeCacheRatios,
   getCacheProfile,
   estimateTokens,
   analyzePrefixStability,
   evaluateOptimizationEconomics,
   shouldRewritePrefix,
 } from './core/cache-economics.js';
+export {
+  EXECUTION_EFFICIENCY_MODES,
+  ToolExecutionCache,
+  ExecutionLoopDetector,
+  ExecutionCheckpointStore,
+} from './core/execution-efficiency.js';
 export {
   SessionLifecycleController,
   DEFAULT_LIFECYCLE_LIMITS,
