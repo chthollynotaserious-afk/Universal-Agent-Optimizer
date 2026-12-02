@@ -8,21 +8,26 @@ export interface UsageBuckets {
   reasoning: number;
 }
 
+export type MonetaryAmount = number | 'UNKNOWN';
+export type CostCompleteness = 'complete' | 'partial' | 'unknown' | 'mixed_currency';
+
 export interface ModelRates {
   tier: string;
   estimated: boolean;
-  cacheMiss: number;
-  cacheHit: number;
-  cacheWrite: number;
-  output: number;
-  reasoning: number;
+  cacheMiss: number | null;
+  cacheHit: number | null;
+  cacheWrite: number | null;
+  output: number | null;
+  reasoning: number | null;
+  currency: string;
+  priceStatus: 'known' | 'estimated' | 'UNKNOWN';
 }
 
 export interface PriceModelEntry {
   label: string;
   provider: string;
-  off: Omit<ModelRates, 'tier' | 'estimated'>;
-  peak?: Omit<ModelRates, 'tier' | 'estimated'>;
+  off: Partial<UsageBuckets>;
+  peak?: Partial<UsageBuckets>;
 }
 
 export interface PriceTable {
@@ -39,17 +44,23 @@ export interface PriceTable {
 }
 
 export interface PricedUsageResult {
+  bill_unit: 'token';
+  currency: string;
+  price_version: string;
+  usageMissing: boolean;
   buckets: UsageBuckets;
   rates: ModelRates;
   cost: {
-    cacheMiss: number;
-    cacheHit: number;
-    cacheWrite: number;
-    output: number;
-    reasoning: number;
+    cacheMiss: MonetaryAmount;
+    cacheHit: MonetaryAmount;
+    cacheWrite: MonetaryAmount;
+    output: MonetaryAmount;
+    reasoning: MonetaryAmount;
     input?: number;
-    total: number;
-    costSource: 'upstream' | 'table';
+    total: MonetaryAmount;
+    costSource: 'upstream' | 'table' | 'estimated' | 'UNKNOWN';
+    estimated: boolean;
+    matchType: string;
   };
 }
 
@@ -70,15 +81,15 @@ export interface PrefixStabilityReport {
 }
 
 export interface OptimizationEconomicsReport {
-  baselineCost: number;
-  optimizedApiCost: number;
+  baselineCost: MonetaryAmount;
+  optimizedApiCost: MonetaryAmount;
   overheadCost: number;
-  cacheRebuildPenalty: number;
-  totalOptimizedCost: number;
-  netSavings: number;
-  netSavingsPct: number;
-  profitable: boolean;
-  dataSource: 'observed' | 'estimated';
+  rebuildCost: MonetaryAmount;
+  optimizedTotalCost: MonetaryAmount;
+  netSavings: MonetaryAmount;
+  savingsPct: MonetaryAmount;
+  shouldFallback: boolean;
+  dataSource: 'observed' | 'estimated' | 'UNKNOWN';
 }
 
 export interface AgentMessage {
@@ -149,7 +160,9 @@ export interface LedgerEntry {
   buckets: UsageBuckets;
   cost: PricedUsageResult['cost'];
   overheadCost: number;
-  totalCost: number;
+  totalCost: MonetaryAmount;
+  costStatus: 'known' | 'UNKNOWN';
+  currency: string;
   tier: string;
   estimatedPrice: boolean;
   dataSource: 'observed' | 'estimated';
@@ -201,13 +214,10 @@ export const ZERO_BUCKETS: Readonly<UsageBuckets>;
 export function normalizeUsage(usage?: Record<string, unknown>): UsageBuckets;
 export function priceUsage(
   usage?: Record<string, unknown>,
-  opts?: { model?: string; at?: number; table?: PriceTable }
+  opts?: { model?: string; at?: number; table?: PriceTable; provider?: string | null; fallbackModel?: string | null }
 ): PricedUsageResult;
-export function ratesAt(opts?: {
-  model?: string;
-  at?: number;
-  table?: PriceTable;
-}): ModelRates;
+export function ratesAt(model?: string, at?: number, table?: PriceTable, provider?: string | null,
+  opts?: { fallbackModel?: string | null }): ModelRates;
 export function createPriceTable(overrides?: Partial<PriceTable>): PriceTable;
 
 export const PROVIDER_CACHE_PROFILES: Record<string, CacheProfile>;
@@ -414,17 +424,28 @@ export class UniversalTokenLedger {
     buckets: UsageBuckets;
     inputTokens: number;
     totalTokens: number;
-    apiCost: number;
-    overheadCost: number;
-    totalCost: number;
-    byModel: Record<string, unknown>;
+    apiCost: MonetaryAmount;
+    overheadCost: MonetaryAmount;
+    totalCost: MonetaryAmount;
+    knownApiCost: MonetaryAmount;
+    knownTotalCost: MonetaryAmount;
+    currency: string;
+    currencyMixed: boolean;
+    costCompleteness: CostCompleteness;
+    byCurrency: Record<string, { knownApiCost: number; knownTotalCost: number; overheadCost: number; costCompleteness: CostCompleteness }>;
+    byModel: Array<{ model: string; currency: string; knownCost: MonetaryAmount; cost: MonetaryAmount;
+      byCurrency: Record<string, number>; costCompleteness: CostCompleteness }>;
   };
 }
 
 export class CostTracker {
   constructor(opts?: { priceTable?: PriceTable });
   trackStep(stepInput: Record<string, unknown>): Record<string, unknown>;
-  report(): Record<string, unknown>;
+  report(): Record<string, unknown> & {
+    knownBaselineCost: MonetaryAmount; knownOptimizedTotalCost: MonetaryAmount; knownNetSavings: MonetaryAmount;
+    baselineCost: MonetaryAmount; optimizedTotalCost: MonetaryAmount; netSavings: MonetaryAmount;
+    costCompleteness: CostCompleteness;
+  };
 }
 
 export class CacheTracker {

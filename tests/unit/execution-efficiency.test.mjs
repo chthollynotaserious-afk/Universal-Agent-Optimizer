@@ -68,18 +68,23 @@ test('tool-output-retention canReuse enforces strict fail-closed rules and cp -p
     rawOutput: '0123456789abcdef',
     version_key: 'mtime+size:1000:16',
     freshness_class: 'validatable',
-    scope: { principalId: 'alice', workspaceId: 'ws-1', permissionScope: 'role:dev', toolName: 'fs_read' },
+    scope: { principalId: 'alice', workspaceId: 'ws-1', permissionScope: 'role:dev', toolName: 'fs_read', resource: 'fixture.txt' },
   });
   const entry = store.entries.get(retained.refId);
   const principal = { principalId: 'alice', workspaceId: 'ws-1', permissionScope: 'role:dev' };
+  const validator = { version_key: 'mtime+size:1000:16', toolName: 'fs_read', resource: 'fixture.txt', permissionGranted: true };
 
-  assert.equal(canReuse(entry, { version_key: 'mtime+size:1000:16', contentSha256: entry.sha256 }, principal).reusable, true);
-  assert.equal(canReuse(entry, { version_key: 'mtime+size:1000:16' }, principal).classification, 'possibly_unchanged');
-  assert.equal(canReuse(entry, { version_key: 'mtime+size:1000:16', contentSha256: 'different' }, principal).reason, 'content_changed_same_mtime_size');
-  assert.equal(canReuse(entry, { version_key: 'mtime+size:1000:16', contentSha256: entry.sha256, permissionRevoked: true }, principal).reason, 'permission_revoked_or_mismatch');
-  assert.equal(canReuse(entry, { version_key: 'mtime+size:1000:16', contentSha256: entry.sha256 }, { ...principal, principalId: 'bob' }).reason, 'cross_principal_forbidden');
+  assert.equal(canReuse(entry, { ...validator, contentSha256: entry.sha256 }, principal).reusable, true);
+  assert.equal(canReuse(entry, validator, principal).classification, 'possibly_unchanged');
+  assert.equal(canReuse(entry, { ...validator, contentSha256: 'different' }, principal).reason, 'content_changed_same_mtime_size');
+  assert.equal(canReuse(entry, { ...validator, contentSha256: entry.sha256, permissionRevoked: true }, principal).reason, 'permission_revoked_or_mismatch');
+  assert.equal(canReuse(entry, { ...validator, contentSha256: entry.sha256 }, { ...principal, principalId: 'bob' }).reason, 'cross_principal_forbidden');
   assert.equal(canReuse(entry, null, principal).reason, 'missing_required_context_or_validator');
-  assert.equal(canReuse({ ...entry, freshness_class: 'side_effect' }, { version_key: 'mtime+size:1000:16', contentSha256: entry.sha256 }, principal).reason, 'side_effect_forbidden');
+  assert.equal(canReuse({ ...entry, freshness_class: 'side_effect' }, validator, principal).reason, 'side_effect_forbidden');
+  assert.equal(canReuse({ ...entry, freshness_class: 'unregistered' }, validator, principal).reason, 'unknown_freshness');
+  assert.equal(canReuse(entry, { ...validator, permissionGranted: undefined }, principal).reason, 'permission_revoked_or_mismatch');
+  assert.equal(canReuse(entry, { ...validator, resource: undefined }, principal).reason, 'missing_required_context_or_validator');
+  assert.equal(canReuse(entry, { ...validator, resource: 'other.txt' }, principal).reason, 'resource_mismatch');
 });
 
 test('ExecutionLoopDetector and ExecutionCheckpointStore enforce safety boundaries', () => {

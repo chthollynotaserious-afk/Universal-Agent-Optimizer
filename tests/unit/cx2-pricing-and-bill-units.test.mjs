@@ -236,3 +236,48 @@ test('priceBillItem supports token, search_call, image, cache_storage, discount 
   assert.equal(missingRes.cost, 'UNKNOWN');
   assert.equal(missingRes.unknownPrice, true);
 });
+test('partial usage and absent applicable rates stay UNKNOWN even for a known model', () => {
+  const sample = { cacheMiss: 1_000, output: 0 };
+  const table = createPriceTable({
+    currency: 'USD',
+    models: { 'fixture-price': { off: { cacheMiss: 2, cacheHit: null, output: 1 } } },
+  });
+  for (const usage of [{ cacheMiss: 1_000 }, { output: 4 }, { cacheMiss: 1_000, output: null }]) {
+    const priced = priceUsage(usage, { model: 'fixture-price', table });
+    assert.equal(priced.usageMissing, true);
+    assert.equal(priced.cost.total, 'UNKNOWN');
+  }
+  assert.equal(priceUsage({ ...sample, cacheHit: 30 }, { model: 'fixture-price', table }).cost.total, 'UNKNOWN');
+  assert.equal(priceUsage(sample, { model: 'fixture-price', table }).cost.total, 0.002);
+  assert.equal(priceUsage({ ...sample, cost: 1 }, { model: 'missing-model', table }).cost.total, 'UNKNOWN');
+  const priced = priceUsage({ ...sample, cost: 1, currency: 'CNY' }, { model: 'fixture-price', table });
+  assert.equal(priced.cost.total, 1);
+  assert.equal(priced.currency, 'CNY');
+  assert.equal(priced.cost.cacheMiss, 'UNKNOWN');
+});
+
+test('same-model and account-wide monetary totals retain their currency units', () => {
+  const usage = { cacheMiss: 1_000_000, output: 0 };
+  const table = (currency) => createPriceTable({
+    currency, models: { 'fixture-currency': { currency, off: { cacheMiss: 2, cacheHit: 1, output: 1 } } },
+  });
+  const ledger = new UniversalTokenLedger();
+  const tracker = new CostTracker();
+  for (const currency of ['USD', 'CNY']) {
+    const priceTable = table(currency);
+    ledger.record({ model: 'fixture-currency', usage, overheadCost: 1, priceTable });
+    tracker.trackStep({ model: 'fixture-currency', baselineUsage: usage, optimizedUsage: usage, overheadCost: 1, priceTable });
+  }
+  const summary = ledger.summary();
+  assert.equal(summary.knownApiCost, 'UNKNOWN');
+  assert.equal(summary.knownTotalCost, 'UNKNOWN');
+  assert.equal(summary.overheadCost, 'UNKNOWN');
+  assert.equal(summary.byModel[0].knownCost, 'UNKNOWN');
+  assert.deepEqual(summary.byModel[0].byCurrency, { USD: 3, CNY: 3 });
+  assert.equal(summary.byCurrency.USD.overheadCost, 1);
+  const report = tracker.report();
+  assert.equal(report.knownBaselineCost, 'UNKNOWN');
+  assert.equal(report.knownOptimizedTotalCost, 'UNKNOWN');
+  assert.equal(report.knownNetSavings, 'UNKNOWN');
+  assert.equal(report.byCurrency.CNY.knownOptimizedTotalCost, 3);
+});

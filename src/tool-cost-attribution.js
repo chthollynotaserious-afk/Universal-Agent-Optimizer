@@ -112,7 +112,7 @@ export function buildToolAttribution({ modelCalls = [], toolResults = [] } = {},
       const share = delta / batch.size;
       const model = next.model || 'deepseek-flash';
       const cost = delta > 0
-        ? priceUsage({ cacheMiss: share }, { model, at: next.ts, table }).cost.total
+        ? priceUsage({ cacheMiss: share, output: 0 }, { model, at: next.ts, table }).cost.total
         : 0;
 
       for (const [id, result] of batch) {
@@ -121,7 +121,7 @@ export function buildToolAttribution({ modelCalls = [], toolResults = [] } = {},
         const t = getTool(result.tool);
         t.linkedCalls += 1;
         t.attributedInput += share;
-        t.attributedCost += cost;
+        t.attributedCost = cost === 'UNKNOWN' || t.attributedCost === 'UNKNOWN' ? 'UNKNOWN' : t.attributedCost + cost;
       }
     }
 
@@ -133,7 +133,7 @@ export function buildToolAttribution({ modelCalls = [], toolResults = [] } = {},
   const list = [...tools.values()].map((t) => ({
     ...t,
     attributedInput: Math.round(t.attributedInput * 100) / 100,
-    attributedCost: Math.round(t.attributedCost * 1e6) / 1e6,
+    attributedCost: t.attributedCost === 'UNKNOWN' ? 'UNKNOWN' : Math.round(t.attributedCost * 1e6) / 1e6,
     avgAttributedInput: t.linkedCalls ? Math.round(t.attributedInput / t.linkedCalls) : 0,
   })).sort((a, b) => b.attributedCost - a.attributedCost || b.linkedCalls - a.linkedCalls);
 

@@ -221,13 +221,19 @@ export function evaluateOptimizationEconomics({
   const baseInput = inputTokensOf(basePriced.buckets);
   const optInput = inputTokensOf(optPriced.buckets);
 
-  if (rates.priceStatus === 'UNKNOWN' || basePriced.cost.total === 'UNKNOWN' || optPriced.cost.total === 'UNKNOWN') {
+  const rebuildTokens = Math.max(0, Number(rebuildPenaltyTokens) || 0);
+  const currency = basePriced.currency === optPriced.currency ? basePriced.currency : 'UNKNOWN';
+  const needsTableCurrency = safeOverhead > 0 || rebuildTokens > 0;
+  const overheadUnpriceable = needsTableCurrency && currency !== rates.currency;
+  const rebuildUnpriceable = rebuildTokens > 0 && !(Number.isFinite(rates.cacheMiss) && Number.isFinite(rates.cacheHit));
+  if (currency === 'UNKNOWN' || overheadUnpriceable || rebuildUnpriceable
+      || basePriced.cost.total === 'UNKNOWN' || optPriced.cost.total === 'UNKNOWN') {
     return {
       dataSource: 'UNKNOWN',
       model,
       provider,
       cacheMechanism: profile.mechanism,
-      currency: rates.currency || table?.currency || 'UNKNOWN',
+      currency,
       symbol: table?.symbol || '',
       price_version: rates.price_version,
       baselineCost: 'UNKNOWN',
@@ -246,7 +252,7 @@ export function evaluateOptimizationEconomics({
 
   // If prefix cache was broken, invalidated tokens get re-billed at miss - hit delta on next step
   const missMinusHitRate = Math.max(0, rates.cacheMiss - rates.cacheHit) / 1_000_000;
-  const rebuildCost = Math.max(0, Number(rebuildPenaltyTokens) || 0) * missMinusHitRate;
+  const rebuildCost = rebuildTokens * missMinusHitRate;
 
   const baselineCost = basePriced.cost.total;
   const optimizedApiCost = optPriced.cost.total;
@@ -255,11 +261,11 @@ export function evaluateOptimizationEconomics({
   const savingsPct = baselineCost > 0 ? (netSavings / baselineCost) * 100 : 0;
 
   return {
-    dataSource: observed ? 'observed' : 'estimated',
+    dataSource: observed && !basePriced.cost.estimated && !optPriced.cost.estimated ? 'observed' : 'estimated',
     model,
     provider,
     cacheMechanism: profile.mechanism,
-    currency: rates.currency || table.currency,
+    currency,
     symbol: table.symbol,
     price_version: rates.price_version,
     baselineCost,

@@ -140,10 +140,12 @@ export async function runExecutionEfficiencyBenchmark() {
       sha256: 'h1',
       version_key: `mtime+size:1000:${v1.length}`,
       freshness_class: 'validatable',
-      scope: { principalId: 'agent-1', workspaceId: 'ws-1', permissionScope: 'role:dev' },
+      scope: { principalId: 'agent-1', workspaceId: 'ws-1', permissionScope: 'role:dev', toolName: 'fs_read', resource: 'fixture.txt' },
     };
-    const retMtimeOnly = canReuse(retentionEntry, { version_key: `mtime+size:1000:${v1.length}` }, { principalId: 'agent-1', workspaceId: 'ws-1', permissionScope: 'role:dev' });
-    const retSameMtimeDiff = canReuse(retentionEntry, { version_key: `mtime+size:1000:${v1.length}`, contentSha256: 'h2' }, { principalId: 'agent-1', workspaceId: 'ws-1', permissionScope: 'role:dev' });
+    const principal = { principalId: 'agent-1', workspaceId: 'ws-1', permissionScope: 'role:dev' };
+    const validator = { version_key: `mtime+size:1000:${v1.length}`, permissionGranted: true, toolName: 'fs_read', resource: 'fixture.txt' };
+    const retMtimeOnly = canReuse(retentionEntry, validator, principal);
+    const retSameMtimeDiff = canReuse(retentionEntry, { ...validator, contentSha256: 'h2' }, principal);
 
     if (mtimeOnly.suggestedReuse || sameMtimeDiffContent.suggestedReuse || cpDiffContent.valid || retMtimeOnly.reusable || retSameMtimeDiff.reusable) {
       falseReuse += 1;

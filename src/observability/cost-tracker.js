@@ -39,9 +39,6 @@ export class CostTracker {
   }
 
   report() {
-    let knownBaselineCost = 0;
-    let knownOptimizedTotalCost = 0;
-    let knownNetSavings = 0;
     let knownSteps = 0;
     let observedCount = 0;
     let estimatedCount = 0;
@@ -51,8 +48,8 @@ export class CostTracker {
     const byCurrency = new Map();
 
     for (const r of this.records) {
-      const cur = r.currency && r.currency !== 'UNKNOWN' ? r.currency : (this.priceTable?.currency || 'UNKNOWN');
-      if (cur && cur !== 'UNKNOWN') currencies.add(cur);
+      const cur = r.currency || 'UNKNOWN';
+      if (cur !== 'UNKNOWN') currencies.add(cur);
       const cRec = byCurrency.get(cur) || {
         currency: cur,
         steps: 0,
@@ -64,16 +61,13 @@ export class CostTracker {
       };
       cRec.steps += 1;
 
-      if (r.dataSource === 'UNKNOWN' || r.baselineCost === 'UNKNOWN' || r.optimizedTotalCost === 'UNKNOWN') {
+      if (cur === 'UNKNOWN' || r.dataSource === 'UNKNOWN' || r.baselineCost === 'UNKNOWN' || r.optimizedTotalCost === 'UNKNOWN') {
         unknownCount += 1;
         cRec.unknownCount += 1;
         byCurrency.set(cur, cRec);
         continue;
       }
       knownSteps += 1;
-      knownBaselineCost += r.baselineCost;
-      knownOptimizedTotalCost += r.optimizedTotalCost;
-      knownNetSavings += r.netSavings;
       cRec.knownSteps += 1;
       cRec.knownBaselineCost += r.baselineCost;
       cRec.knownOptimizedTotalCost += r.optimizedTotalCost;
@@ -103,6 +97,11 @@ export class CostTracker {
     }
 
     const complete = costCompleteness === 'complete';
+    const [currency] = currencies;
+    const subtotal = currencyMixed ? 'UNKNOWN' : byCurrency.get(currency);
+    const knownBaselineCost = subtotal === 'UNKNOWN' ? subtotal : subtotal?.knownBaselineCost ?? (unknownCount ? 'UNKNOWN' : 0);
+    const knownOptimizedTotalCost = subtotal === 'UNKNOWN' ? subtotal : subtotal?.knownOptimizedTotalCost ?? (unknownCount ? 'UNKNOWN' : 0);
+    const knownNetSavings = subtotal === 'UNKNOWN' ? subtotal : subtotal?.knownNetSavings ?? (unknownCount ? 'UNKNOWN' : 0);
     return {
       steps: this.records.length,
       knownSteps,

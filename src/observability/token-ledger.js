@@ -92,9 +92,6 @@ export class UniversalTokenLedger {
 
   summary({ agentId = null, sessionId = null, since = 0 } = {}) {
     let buckets = { ...ZERO_BUCKETS };
-    let knownApiCost = 0;
-    let knownTotalCost = 0;
-    let overheadCost = 0;
     let calls = 0;
     let knownCalls = 0;
     let observedCalls = 0;
@@ -113,14 +110,13 @@ export class UniversalTokenLedger {
       else estimatedCalls += 1;
       buckets = addBuckets(buckets, e.buckets);
 
-      const cur = e.currency && e.currency !== 'UNKNOWN' ? e.currency : (this.priceTable?.currency || 'UNKNOWN');
-      if (cur && cur !== 'UNKNOWN') currencies.add(cur);
+      const cur = e.currency || 'UNKNOWN';
+      if (cur !== 'UNKNOWN') currencies.add(cur);
 
       const entryApiCost = Number(e.cost?.total);
       const entryTotalCost = Number(e.totalCost);
-      const unknownCost = e.cost?.total === 'UNKNOWN' || !Number.isFinite(entryApiCost);
+      const unknownCost = cur === 'UNKNOWN' || e.cost?.total == null || !Number.isFinite(entryApiCost);
       const entryOverhead = Number(e.overheadCost) || 0;
-      overheadCost += entryOverhead;
 
       const cRec = byCurrency.get(cur) || {
         currency: cur,
@@ -129,16 +125,16 @@ export class UniversalTokenLedger {
         unknownCostCalls: 0,
         knownApiCost: 0,
         knownTotalCost: 0,
+        overheadCost: 0,
       };
       cRec.calls += 1;
+      if (cur !== 'UNKNOWN') cRec.overheadCost += entryOverhead;
 
       if (unknownCost) {
         unknownCostCalls += 1;
         cRec.unknownCostCalls += 1;
       } else {
         knownCalls += 1;
-        knownApiCost += entryApiCost;
-        knownTotalCost += Number.isFinite(entryTotalCost) ? entryTotalCost : (entryApiCost + entryOverhead);
         cRec.knownCalls += 1;
         cRec.knownApiCost += entryApiCost;
         cRec.knownTotalCost += Number.isFinite(entryTotalCost) ? entryTotalCost : (entryApiCost + entryOverhead);
@@ -151,8 +147,7 @@ export class UniversalTokenLedger {
         calls: 0,
         knownCalls: 0,
         unknownCostCalls: 0,
-        knownCost: 0,
-        cost: 0,
+        subtotals: new Map(),
         inputTokens: 0,
         outputTokens: 0,
       };
@@ -162,8 +157,7 @@ export class UniversalTokenLedger {
         m.unknownCostCalls += 1;
       } else {
         m.knownCalls += 1;
-        m.knownCost += entryTotalCost;
-        m.cost += entryTotalCost;
+        m.subtotals.set(cur, (m.subtotals.get(cur) ?? 0) + entryTotalCost);
       }
       m.inputTokens += inputTokensOf(e.buckets);
       m.outputTokens += e.buckets.output + e.buckets.reasoning;
@@ -185,6 +179,12 @@ export class UniversalTokenLedger {
 
     const inputTokens = inputTokensOf(buckets);
     const totalTokens = totalTokensOf(buckets);
+    const [currency] = currencies;
+    const subtotal = currencyMixed ? null : byCurrency.get(currency);
+    const absentSubtotal = currencyMixed || unknownCostCalls > 0 ? 'UNKNOWN' : 0;
+    const knownApiCost = subtotal?.knownApiCost ?? absentSubtotal;
+    const knownTotalCost = subtotal?.knownTotalCost ?? absentSubtotal;
+    const overheadCost = byCurrency.has('UNKNOWN') ? 'UNKNOWN' : subtotal?.overheadCost ?? absentSubtotal;
     return {
       currency: currencyMixed ? 'MIXED' : (currencies.size === 1 ? [...currencies][0] : this.priceTable.currency),
       symbol: currencyMixed ? '' : this.priceTable.symbol,
@@ -205,13 +205,18 @@ export class UniversalTokenLedger {
       overheadCost,
       totalCost: costCompleteness === 'complete' ? knownTotalCost : 'UNKNOWN',
       byCurrency: byCurrencyOut,
-      byModel: [...byModel.values()].map((m) => ({
-        ...m,
-        costCompleteness: m.currency === 'MIXED'
-          ? 'mixed_currency'
-          : (m.unknownCostCalls > 0 ? (m.knownCalls > 0 ? 'partial' : 'unknown') : 'complete'),
-        cost: (m.currency === 'MIXED' || m.unknownCostCalls > 0) ? 'UNKNOWN' : m.knownCost,
-      })),
+      byModel: [...byModel.values()].map(({ subtotals, ...m }) => {
+        const currencyKnown = m.currency !== 'MIXED' && m.currency !== 'UNKNOWN';
+        const knownCost = currencyKnown ? subtotals.get(m.currency) ?? 0 : 'UNKNOWN';
+        return {
+          ...m, knownCost,
+          byCurrency: Object.fromEntries(subtotals),
+          costCompleteness: m.currency === 'MIXED'
+            ? 'mixed_currency'
+            : (m.unknownCostCalls > 0 ? (m.knownCalls > 0 ? 'partial' : 'unknown') : 'complete'),
+          cost: currencyKnown && m.unknownCostCalls === 0 ? knownCost : 'UNKNOWN',
+        };
+      }),
     };
   }
 

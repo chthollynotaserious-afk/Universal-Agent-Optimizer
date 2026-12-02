@@ -34,6 +34,7 @@ export function canReuse(entry, currentValidator = null, principal = null, { now
   if (!entry || typeof entry !== 'object') return deny('missing_entry');
   const freshness = entry.freshness_class || entry.freshnessClass || null;
   if (freshness === 'side_effect') return deny('side_effect_forbidden');
+  if (!FRESHNESS_CLASSES.includes(freshness)) return deny('unknown_freshness');
 
   const versionKey = entry.version_key || entry.versionKey || null;
   const scope = entry.scope && typeof entry.scope === 'object' ? entry.scope : null;
@@ -44,16 +45,21 @@ export function canReuse(entry, currentValidator = null, principal = null, { now
     || !scope?.principalId
     || !scope?.workspaceId
     || !scope?.permissionScope
+    || !scope?.toolName
+    || !scope?.resource
     || !principal?.principalId
     || !principal?.workspaceId
     || !principal?.permissionScope
     || !currentValidator
     || typeof currentValidator !== 'object'
+    || !currentValidator.toolName
+    || !currentValidator.resource
   ) {
     return deny('missing_required_context_or_validator');
   }
 
-  if (principal.permissionRevoked === true || currentValidator.permissionRevoked === true) {
+  if (principal.permissionRevoked === true || currentValidator.permissionRevoked === true
+      || currentValidator.permissionGranted !== true) {
     return deny('permission_revoked_or_mismatch');
   }
   if (String(principal.principalId) !== String(scope.principalId)) {
@@ -65,10 +71,10 @@ export function canReuse(entry, currentValidator = null, principal = null, { now
   if (String(principal.permissionScope) !== String(scope.permissionScope)) {
     return deny('permission_revoked_or_mismatch');
   }
-  if (scope.toolName && currentValidator.toolName && String(scope.toolName) !== String(currentValidator.toolName)) {
+  if (scope.toolName !== currentValidator.toolName) {
     return deny('tool_mismatch');
   }
-  if (scope.resource && currentValidator.resource && String(scope.resource) !== String(currentValidator.resource)) {
+  if (scope.resource !== currentValidator.resource) {
     return deny('resource_mismatch');
   }
 
@@ -82,6 +88,9 @@ export function canReuse(entry, currentValidator = null, principal = null, { now
 
   const validatorKey = currentValidator.version_key || currentValidator.versionKey || null;
   const validatorSha = currentValidator.contentSha256 || currentValidator.sha256 || null;
+  if (typeof versionKey !== 'string' || !/^(commit|blob|sha256|revision|etag|mtime\+size):.+$/.test(versionKey)) {
+    return deny('unknown_version');
+  }
   if (!validatorKey && !validatorSha) {
     return deny('missing_required_context_or_validator');
   }

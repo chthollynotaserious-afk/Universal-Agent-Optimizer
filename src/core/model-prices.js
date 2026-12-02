@@ -651,12 +651,12 @@ function mostConservativeNode(entry) {
 
 /** Pick the provider-specific price when the provider is known; otherwise warn on a wide spread and keep the wildcard. */
 export function applyProvider(entry, model, provider) {
-  if (!entry?.providers) return { entry, providerResolved: false };
+  if (!entry?.providers) return { entry, providerResolved: false, providerEstimated: Boolean(provider && entry?.provider && provider !== entry.provider) };
   const p = provider || getObservedProvider(model);
   const hit = providerEntry(entry, p);
-  if (hit) return { entry: { ...hit, providers: entry.providers }, providerResolved: true, provider: p };
+  if (hit) return { entry: { ...hit, providers: entry.providers }, providerResolved: true, provider: p, providerEstimated: !provider };
   noteSpread(model, entry);
-  return { entry: mostConservativeNode(entry), providerResolved: false };
+  return { entry: mostConservativeNode(entry), providerResolved: false, providerEstimated: true };
 }
 
 function resolveModelEntry(model, table = DEFAULT_PRICE_TABLE, provider = null, opts = {}) {
@@ -667,9 +667,10 @@ function resolveModelEntry(model, table = DEFAULT_PRICE_TABLE, provider = null, 
   // the most cache-discounting node (mostConservativeNode) so the profile resolver stays prefix-safe;
   // dropping that here would price the session at the top-level (often cheapest) sheet instead - we
   // would then judge conservatively but bill optimistically, which is the worst of both worlds.
-  return a.providerResolved
-    ? { ...r, entry: a.entry, estimated: false, provider: a.provider }
-    : { ...r, entry: a.entry };
+  const estimated = r.estimated || a.providerEstimated === true;
+  return { ...r, entry: a.entry, estimated,
+    priceStatus: estimated ? 'estimated' : r.priceStatus,
+    ...(a.providerResolved ? { provider: a.provider } : {}) };
 }
 
 function resolveBase(model, table = DEFAULT_PRICE_TABLE, opts = {}) {
@@ -799,24 +800,18 @@ export function ratesAt(model, at = Date.now(), table = DEFAULT_PRICE_TABLE, pro
   }
 
   const peak = isPeakAt(at, schedule);
-  const base = entry.off || per1M(0, 0, 0);
+  const base = entry.off || {};
   const mult = peak ? (Number(schedule?.peakMultiplier) || 1) : 1;
   const peakEntry = peak && entry.peak ? entry.peak : null;
-  const selected = peakEntry
-    ? {
-        cacheMiss: peakEntry.cacheMiss ?? base.cacheMiss * mult,
-        cacheHit: peakEntry.cacheHit ?? base.cacheHit * mult,
-        cacheWrite: peakEntry.cacheWrite ?? (base.cacheWrite ?? base.cacheMiss) * mult,
-        output: peakEntry.output ?? base.output * mult,
-        reasoning: peakEntry.reasoning ?? (base.reasoning ?? base.output) * mult,
-      }
-    : {
-        cacheMiss: base.cacheMiss * mult,
-        cacheHit: base.cacheHit * mult,
-        cacheWrite: (base.cacheWrite ?? base.cacheMiss) * mult,
-        output: base.output * mult,
-        reasoning: (base.reasoning ?? base.output) * mult,
-      };
+  const rate = (bucket, fallback = base[bucket]) =>
+    peakEntry?.[bucket] ?? (metric(fallback) ? Number(fallback) * mult : null);
+  const selected = {
+    cacheMiss: rate('cacheMiss'),
+    cacheHit: rate('cacheHit'),
+    cacheWrite: rate('cacheWrite', base.cacheWrite ?? base.cacheMiss),
+    output: rate('output'),
+    reasoning: rate('reasoning', base.reasoning ?? base.output),
+  };
   return {
     tier: peak ? 'peak' : 'off',
     estimated,
@@ -833,20 +828,32 @@ export function ratesAt(model, at = Date.now(), table = DEFAULT_PRICE_TABLE, pro
   };
 }
 
-const USAGE_METRIC_KEYS = [
-  'cacheMiss', 'cacheHit', 'cacheWrite', 'output', 'outputTokens', 'reasoning', 'reasoningTokens',
-  'input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens',
-  'promptTokenCount', 'candidatesTokenCount',
-  'prompt_tokens', 'completion_tokens', 'inputTokens', 'input',
-];
+function metric(value) {
+  return (typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))
+    && Number.isFinite(Number(value)) && Number(value) >= 0;
+}
 
-function hasUsageMetrics(raw) {
+export function hasCompleteUsage(raw) {
   if (!raw || typeof raw !== 'object') return false;
-  return USAGE_METRIC_KEYS.some((k) => {
-    if (!Object.hasOwn(raw, k)) return false;
-    const v = raw[k];
-    return v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v));
-  });
+  const optional = (...values) => values.every(value => value === undefined || metric(value));
+  if ('cacheMiss' in raw || 'cacheHit' in raw || 'cacheWrite' in raw) {
+    return metric(raw.cacheMiss) && metric(raw.output ?? raw.outputTokens)
+      && optional(raw.cacheHit, raw.cacheWrite, raw.reasoning ?? raw.reasoningTokens);
+  }
+  if ('input_tokens' in raw || 'cache_read_input_tokens' in raw) {
+    return metric(raw.input_tokens) && metric(raw.output_tokens)
+      && optional(raw.cache_read_input_tokens, raw.cache_creation_input_tokens, raw.thinking_tokens ?? raw.reasoning_tokens);
+  }
+  if ('promptTokenCount' in raw || 'candidatesTokenCount' in raw) {
+    return metric(raw.promptTokenCount) && metric(raw.candidatesTokenCount)
+      && optional(raw.cachedContentTokenCount, raw.thoughtsTokenCount);
+  }
+  if ('prompt_tokens' in raw || 'completion_tokens' in raw || 'inputTokens' in raw) {
+    return metric(raw.prompt_tokens ?? raw.inputTokens) && metric(raw.completion_tokens ?? raw.outputTokens)
+      && optional(raw.prompt_cache_miss_tokens, raw.prompt_cache_hit_tokens ?? raw.prompt_tokens_details?.cached_tokens ?? raw.cachedTokens,
+        raw.cache_creation_tokens, raw.completion_tokens_details?.reasoning_tokens ?? raw.reasoning_tokens ?? raw.reasoningTokens);
+  }
+  return metric(raw.input) && metric(raw.output) && optional(raw.reasoning);
 }
 
 export function priceUsage(rawUsage, { model, at = Date.now(), table = DEFAULT_PRICE_TABLE, provider = null, fallbackModel = null } = {}) {
@@ -857,15 +864,16 @@ export function priceUsage(rawUsage, { model, at = Date.now(), table = DEFAULT_P
   const rawCostVal = rawUsage && typeof rawUsage === 'object'
     ? (rawUsage.cost ?? rawUsage.total_cost)
     : undefined;
-  const hasUpstreamCost = rawCostVal !== undefined
-    && rawCostVal !== null
-    && rawCostVal !== ''
-    && Number.isFinite(Number(rawCostVal))
-    && Number(rawCostVal) >= 0;
+  const explicitCurrency = typeof rawUsage?.currency === 'string' && /^[A-Z]{3}$/.test(rawUsage.currency)
+    ? rawUsage.currency : null;
+  const upstreamCurrency = explicitCurrency ?? (provider === 'openrouter' ? 'USD'
+    : (rates.priceStatus !== 'UNKNOWN' && rateCurrencyKnown(rates.currency) ? rates.currency : 'UNKNOWN'));
+  const hasUpstreamCost = metric(rawCostVal) && (Number(rawCostVal) === 0 || upstreamCurrency !== 'UNKNOWN');
   const upstreamCost = hasUpstreamCost ? Number(rawCostVal) : null;
-  const usagePresent = hasUsageMetrics(rawUsage);
+  const usagePresent = hasCompleteUsage(rawUsage);
+  const pricesComplete = Object.entries(buckets).every(([key, count]) => count === 0 || metric(rates[key]));
 
-  if (!hasUpstreamCost && (rates.priceStatus === 'UNKNOWN' || !usagePresent)) {
+  if (!hasUpstreamCost && (rates.priceStatus === 'UNKNOWN' || !usagePresent || !pricesComplete || !rateCurrencyKnown(rates.currency))) {
     return {
       bill_unit: 'token',
       currency: rates.currency,
@@ -888,28 +896,36 @@ export function priceUsage(rawUsage, { model, at = Date.now(), table = DEFAULT_P
   }
 
   const isEstimated = !hasUpstreamCost && Boolean(rates.estimated || rates.priceStatus === 'estimated');
+  const priceBucket = key => {
+    if (upstreamCost === 0 || buckets[key] === 0) return 0;
+    if (!usagePresent || !metric(rates[key]) || (hasUpstreamCost && upstreamCurrency !== rates.currency)) return 'UNKNOWN';
+    return buckets[key] * rates[key] * scale;
+  };
   const cost = {
-    cacheMiss: upstreamCost === 0 ? 0 : buckets.cacheMiss * (rates.cacheMiss ?? 0) * scale,
-    cacheHit: upstreamCost === 0 ? 0 : buckets.cacheHit * (rates.cacheHit ?? 0) * scale,
-    cacheWrite: upstreamCost === 0 ? 0 : buckets.cacheWrite * (rates.cacheWrite ?? 0) * scale,
-    output: upstreamCost === 0 ? 0 : buckets.output * (rates.output ?? 0) * scale,
-    reasoning: upstreamCost === 0 ? 0 : buckets.reasoning * (rates.reasoning ?? 0) * scale,
+    cacheMiss: priceBucket('cacheMiss'),
+    cacheHit: priceBucket('cacheHit'),
+    cacheWrite: priceBucket('cacheWrite'),
+    output: priceBucket('output'),
+    reasoning: priceBucket('reasoning'),
     total: 0,
     costSource: hasUpstreamCost ? 'upstream' : (isEstimated ? 'estimated' : 'table'),
     estimated: isEstimated,
     matchType: rates.matchType,
   };
-  const tableTotal = cost.cacheMiss + cost.cacheHit + cost.cacheWrite + cost.output + cost.reasoning;
-  cost.total = hasUpstreamCost ? upstreamCost : tableTotal;
+  cost.total = hasUpstreamCost ? upstreamCost : cost.cacheMiss + cost.cacheHit + cost.cacheWrite + cost.output + cost.reasoning;
   return {
     bill_unit: 'token',
-    currency: rates.currency,
+    currency: hasUpstreamCost ? upstreamCurrency : rates.currency,
     price_version: rates.price_version,
     usageMissing: !usagePresent,
     buckets,
     rates,
     cost,
   };
+}
+
+function rateCurrencyKnown(currency) {
+  return typeof currency === 'string' && /^[A-Z]{3}$/.test(currency);
 }
 
 function unknownBillResult(billUnit, item, table, reason) {
