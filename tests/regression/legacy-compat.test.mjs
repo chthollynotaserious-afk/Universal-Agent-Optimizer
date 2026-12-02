@@ -66,6 +66,16 @@ test('legacy token-ledger and tool-cost-attribution import and compute accuratel
     assert.equal(attr.linkedCalls, 1);
     assert.equal(attr.tools[0].tool, 'fs_read');
     assert.equal(attr.tools[0].attributedInput, 2000);
+    assert.ok(attr.tools[0].attributedCost > 0);
+
+    ledger.ingestEvent({
+      sessionId: 'sid-1', model: 'deepseek-flash', at: ts + 1,
+      event: { seq: 2, type: 'assistant/message', data: { turn: 2, step: 1, usage: { cacheMiss: 12 } } },
+    });
+    assert.equal(ledger.summary().totals.cost, 'UNKNOWN');
+    ledger.compact();
+    const reopened = createTokenLedger({ file: path.join(tmpDir, 'token-usage.jsonl'), priceTable: LEGACY_CNY_PRICE_TABLE });
+    assert.equal(reopened.recent()[0].cost, 'UNKNOWN');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
