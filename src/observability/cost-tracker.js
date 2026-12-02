@@ -19,6 +19,7 @@ export class CostTracker {
     overheadCost = 0,
     rebuildPenaltyTokens = 0,
     observed = false,
+    priceTable = null,
     at = Date.now(),
   }) {
     const econ = evaluateOptimizationEconomics({
@@ -29,7 +30,7 @@ export class CostTracker {
       model,
       provider,
       at,
-      table: this.priceTable,
+      table: priceTable || this.priceTable,
       observed,
     });
     const rec = { sessionId, at, ...econ };
@@ -38,39 +39,89 @@ export class CostTracker {
   }
 
   report() {
-    let baselineCost = 0;
-    let optimizedTotalCost = 0;
-    let netSavings = 0;
+    let knownBaselineCost = 0;
+    let knownOptimizedTotalCost = 0;
+    let knownNetSavings = 0;
+    let knownSteps = 0;
     let observedCount = 0;
     let estimatedCount = 0;
     let unknownCount = 0;
     let negativeCount = 0;
+    const currencies = new Set();
+    const byCurrency = new Map();
 
     for (const r of this.records) {
+      const cur = r.currency && r.currency !== 'UNKNOWN' ? r.currency : (this.priceTable?.currency || 'UNKNOWN');
+      if (cur && cur !== 'UNKNOWN') currencies.add(cur);
+      const cRec = byCurrency.get(cur) || {
+        currency: cur,
+        steps: 0,
+        knownSteps: 0,
+        unknownCount: 0,
+        knownBaselineCost: 0,
+        knownOptimizedTotalCost: 0,
+        knownNetSavings: 0,
+      };
+      cRec.steps += 1;
+
       if (r.dataSource === 'UNKNOWN' || r.baselineCost === 'UNKNOWN' || r.optimizedTotalCost === 'UNKNOWN') {
         unknownCount += 1;
+        cRec.unknownCount += 1;
+        byCurrency.set(cur, cRec);
         continue;
       }
-      baselineCost += r.baselineCost;
-      optimizedTotalCost += r.optimizedTotalCost;
-      netSavings += r.netSavings;
+      knownSteps += 1;
+      knownBaselineCost += r.baselineCost;
+      knownOptimizedTotalCost += r.optimizedTotalCost;
+      knownNetSavings += r.netSavings;
+      cRec.knownSteps += 1;
+      cRec.knownBaselineCost += r.baselineCost;
+      cRec.knownOptimizedTotalCost += r.optimizedTotalCost;
+      cRec.knownNetSavings += r.netSavings;
+      byCurrency.set(cur, cRec);
+
       if (r.dataSource === 'observed') observedCount += 1;
       else estimatedCount += 1;
       if (r.netSavings < 0) negativeCount += 1;
     }
 
+    const currencyMixed = currencies.size > 1;
+    let costCompleteness = 'complete';
+    if (currencyMixed) costCompleteness = 'mixed_currency';
+    else if (unknownCount > 0) costCompleteness = knownSteps > 0 ? 'partial' : 'unknown';
+
+    const byCurrencyOut = {};
+    for (const [cur, rec] of byCurrency.entries()) {
+      const complete = rec.unknownCount === 0;
+      byCurrencyOut[cur] = {
+        ...rec,
+        costCompleteness: complete ? 'complete' : (rec.knownSteps > 0 ? 'partial' : 'unknown'),
+        savingsPct: complete && rec.knownBaselineCost > 0
+          ? (rec.knownNetSavings / rec.knownBaselineCost) * 100
+          : 'UNKNOWN',
+      };
+    }
+
+    const complete = costCompleteness === 'complete';
     return {
       steps: this.records.length,
+      knownSteps,
       observedCount,
       estimatedCount,
       unknownCount,
+      costCompleteness,
+      currencyMixed,
       negativeSavingsSteps: negativeCount,
-      baselineCost,
-      optimizedTotalCost,
-      netSavings,
-      savingsPct: baselineCost > 0 ? (netSavings / baselineCost) * 100 : 0,
-      currency: this.priceTable.currency,
-      symbol: this.priceTable.symbol,
+      knownBaselineCost,
+      knownOptimizedTotalCost,
+      knownNetSavings,
+      baselineCost: complete ? knownBaselineCost : 'UNKNOWN',
+      optimizedTotalCost: complete ? knownOptimizedTotalCost : 'UNKNOWN',
+      netSavings: complete ? knownNetSavings : 'UNKNOWN',
+      savingsPct: complete ? (knownBaselineCost > 0 ? (knownNetSavings / knownBaselineCost) * 100 : 0) : 'UNKNOWN',
+      currency: currencyMixed ? 'MIXED' : (currencies.size === 1 ? [...currencies][0] : this.priceTable.currency),
+      symbol: currencyMixed ? '' : this.priceTable.symbol,
+      byCurrency: byCurrencyOut,
     };
   }
 }

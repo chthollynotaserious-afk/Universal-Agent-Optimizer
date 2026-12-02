@@ -675,7 +675,7 @@ function resolveModelEntry(model, table = DEFAULT_PRICE_TABLE, provider = null, 
 function resolveBase(model, table = DEFAULT_PRICE_TABLE, opts = {}) {
   const models = effectiveModels(table?.models || DEFAULT_PRICE_TABLE.models);
   const key = String(model || '').trim();
-  if (key && models[key]) return { entry: models[key], estimated: false, priceStatus: 'known' };
+  if (key && models[key]) return { entry: models[key], estimated: false, priceStatus: 'known', matchType: 'exact' };
 
   if (key) {
     const tagMatch = /:([a-z0-9._-]+)$/i.exec(key);
@@ -693,6 +693,7 @@ function resolveBase(model, table = DEFAULT_PRICE_TABLE, opts = {}) {
         },
         estimated: false,
         priceStatus: 'known',
+        matchType: 'free_tier',
       };
     }
 
@@ -703,7 +704,14 @@ function resolveBase(model, table = DEFAULT_PRICE_TABLE, opts = {}) {
 
     for (const candidate of [withoutTag, leaf, dotNormalizedLeaf]) {
       const exact = findExactCaseInsensitive(models, candidate);
-      if (exact) return { entry: exact, estimated: hasRoutingTag, priceStatus: 'known' };
+      if (exact) {
+        return {
+          entry: exact,
+          estimated: hasRoutingTag,
+          priceStatus: hasRoutingTag ? 'estimated' : 'known',
+          matchType: hasRoutingTag ? 'routing_tag' : 'exact',
+        };
+      }
     }
 
     // Longest-key-first fuzzy match so specific variants (e.g. "gpt-4o-mini")
@@ -714,13 +722,13 @@ function resolveBase(model, table = DEFAULT_PRICE_TABLE, opts = {}) {
     for (const [candidate, entry] of sortedEntries) {
       const candLower = candidate.toLowerCase();
       if (needles.some((n) => n.startsWith(candLower))) {
-        return { entry, estimated: true, priceStatus: 'estimated' };
+        return { entry, estimated: true, priceStatus: 'estimated', matchType: 'fuzzy' };
       }
     }
     for (const [candidate, entry] of sortedEntries) {
       const candLower = candidate.toLowerCase();
       if (needles.some((n) => n.includes(candLower))) {
-        return { entry, estimated: true, priceStatus: 'estimated' };
+        return { entry, estimated: true, priceStatus: 'estimated', matchType: 'fuzzy' };
       }
     }
   }
@@ -738,6 +746,7 @@ function resolveBase(model, table = DEFAULT_PRICE_TABLE, opts = {}) {
         estimated: true,
         unknownModel: true,
         priceStatus: 'estimated',
+        matchType: 'fallback',
         fallbackModel: explicitFallback,
       };
     }
@@ -748,6 +757,7 @@ function resolveBase(model, table = DEFAULT_PRICE_TABLE, opts = {}) {
     estimated: Boolean(key),
     unknownModel: true,
     priceStatus: 'UNKNOWN',
+    matchType: 'unknown',
   };
 }
 
@@ -757,6 +767,7 @@ export function ratesAt(model, at = Date.now(), table = DEFAULT_PRICE_TABLE, pro
     estimated,
     unknownModel = false,
     priceStatus = 'known',
+    matchType = 'exact',
     fallbackModel = null,
   } = resolveModelEntry(model, table, provider, opts);
 
@@ -773,6 +784,7 @@ export function ratesAt(model, at = Date.now(), table = DEFAULT_PRICE_TABLE, pro
       estimated: Boolean(estimated),
       unknownModel: true,
       priceStatus: 'UNKNOWN',
+      matchType,
       currency: tableCurrency,
       price_version: tableVersion,
       effective_from: null,
@@ -810,6 +822,7 @@ export function ratesAt(model, at = Date.now(), table = DEFAULT_PRICE_TABLE, pro
     estimated,
     unknownModel,
     priceStatus,
+    matchType,
     ...(fallbackModel ? { fallbackModel } : {}),
     currency: entry.currency || tableCurrency,
     price_version: entry.price_version || tableVersion,
@@ -818,6 +831,22 @@ export function ratesAt(model, at = Date.now(), table = DEFAULT_PRICE_TABLE, pro
     timezone,
     ...selected,
   };
+}
+
+const USAGE_METRIC_KEYS = [
+  'cacheMiss', 'cacheHit', 'cacheWrite', 'output', 'outputTokens', 'reasoning', 'reasoningTokens',
+  'input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens',
+  'promptTokenCount', 'candidatesTokenCount',
+  'prompt_tokens', 'completion_tokens', 'inputTokens', 'input',
+];
+
+function hasUsageMetrics(raw) {
+  if (!raw || typeof raw !== 'object') return false;
+  return USAGE_METRIC_KEYS.some((k) => {
+    if (!Object.hasOwn(raw, k)) return false;
+    const v = raw[k];
+    return v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v));
+  });
 }
 
 export function priceUsage(rawUsage, { model, at = Date.now(), table = DEFAULT_PRICE_TABLE, provider = null, fallbackModel = null } = {}) {
@@ -834,12 +863,14 @@ export function priceUsage(rawUsage, { model, at = Date.now(), table = DEFAULT_P
     && Number.isFinite(Number(rawCostVal))
     && Number(rawCostVal) >= 0;
   const upstreamCost = hasUpstreamCost ? Number(rawCostVal) : null;
+  const usagePresent = hasUsageMetrics(rawUsage);
 
-  if (!hasUpstreamCost && rates.priceStatus === 'UNKNOWN') {
+  if (!hasUpstreamCost && (rates.priceStatus === 'UNKNOWN' || !usagePresent)) {
     return {
       bill_unit: 'token',
       currency: rates.currency,
       price_version: rates.price_version,
+      usageMissing: !usagePresent,
       buckets,
       rates,
       cost: {
@@ -850,10 +881,13 @@ export function priceUsage(rawUsage, { model, at = Date.now(), table = DEFAULT_P
         reasoning: 'UNKNOWN',
         total: 'UNKNOWN',
         costSource: 'UNKNOWN',
+        estimated: false,
+        matchType: rates.matchType,
       },
     };
   }
 
+  const isEstimated = !hasUpstreamCost && Boolean(rates.estimated || rates.priceStatus === 'estimated');
   const cost = {
     cacheMiss: upstreamCost === 0 ? 0 : buckets.cacheMiss * (rates.cacheMiss ?? 0) * scale,
     cacheHit: upstreamCost === 0 ? 0 : buckets.cacheHit * (rates.cacheHit ?? 0) * scale,
@@ -861,7 +895,9 @@ export function priceUsage(rawUsage, { model, at = Date.now(), table = DEFAULT_P
     output: upstreamCost === 0 ? 0 : buckets.output * (rates.output ?? 0) * scale,
     reasoning: upstreamCost === 0 ? 0 : buckets.reasoning * (rates.reasoning ?? 0) * scale,
     total: 0,
-    costSource: hasUpstreamCost ? 'upstream' : (rates.priceStatus === 'estimated' ? 'estimated' : 'table'),
+    costSource: hasUpstreamCost ? 'upstream' : (isEstimated ? 'estimated' : 'table'),
+    estimated: isEstimated,
+    matchType: rates.matchType,
   };
   const tableTotal = cost.cacheMiss + cost.cacheHit + cost.cacheWrite + cost.output + cost.reasoning;
   cost.total = hasUpstreamCost ? upstreamCost : tableTotal;
@@ -869,6 +905,7 @@ export function priceUsage(rawUsage, { model, at = Date.now(), table = DEFAULT_P
     bill_unit: 'token',
     currency: rates.currency,
     price_version: rates.price_version,
+    usageMissing: !usagePresent,
     buckets,
     rates,
     cost,

@@ -1,18 +1,13 @@
 /**
- * Offline Execution Efficiency Benchmark (Simulated Deterministic Suite)
+ * Offline Execution Efficiency Benchmark (Simulated Opportunity Upper Bound Only)
  *
- * Compares Baseline vs Optimized (ToolExecutionCache + ExecutionLoopDetector + ExecutionCheckpointStore)
- * across 7 synthetic execution trajectories without touching any live host path or paid API.
- *
- * Metrics reported per scenario and aggregate:
- *   - duplicateReads
- *   - toolCalls
- *   - contextChars
- *   - estimatedInputTokens
- *   - simulatedCost (USD, DEFAULT_PRICE_TABLE)
- *   - elapsedMs
- *   - resultConsistent
- *   - falseReuseCount (must be 0 across all mutation/permission/TTL/side-effect/workspace boundaries)
+ * IMPORTANT EVIDENCE BOUNDARY:
+ *   - dataSourceMode = 'simulated'
+ *   - evidenceScope = 'synthetic_opportunity_upper_bound_only' (does NOT claim actual savings or task quality)
+ *   - X1 5% gate denominator = totalToolObservationTokens (NOT tool call count)
+ *   - Distinguishes exactRepeatCalls, possiblyUnchangedReads, and verifiedUnchangedReads
+ *   - EE-1 real trace measurement, X1 real 5% gate, X3, and X4 are NOT RUN (assigned to Codex)
+ *   - EE-3 evidence_refs is DEFERRED
  */
 
 import { performance } from 'node:perf_hooks';
@@ -22,6 +17,7 @@ import {
   ExecutionLoopDetector,
   ExecutionCheckpointStore,
 } from '../../src/core/execution-efficiency.js';
+import { canReuse } from '../../src/core/tool-output-retention.js';
 import { estimateTokens } from '../../src/core/cache-economics.js';
 import { priceUsage, DEFAULT_PRICE_TABLE } from '../../src/core/model-prices.js';
 
@@ -38,46 +34,50 @@ function makeFileContent(tag, size = 3200) {
 
 export async function runExecutionEfficiencyBenchmark() {
   const scenarios = [];
+  let totalToolObservationTokens = 0;
+  let verifiedUnchangedRepeatTokens = 0;
 
-  // EE-1: Repeated read-only queries in same workspace (identical version & permission)
+  // EE-1: Verified unchanged read-only queries (advisory opportunity upper bound)
   {
     const t0 = performance.now();
     const content = makeFileContent('v1', 3600);
     const cache = new ToolExecutionCache({ mode: 'advisory', defaultTtlMs: 60_000 });
-    let baseCalls = 0, baseDupReads = 0, baseChars = 0;
-    let optCalls = 0, optDupReads = 0, optChars = 0;
-    const baseResults = [], optResults = [];
+    let baseCalls = 0, exactRepeatCalls = 0, verifiedUnchangedReads = 0, baseChars = 0;
+    let optAdvisoryCalls = 0, optChars = 0;
 
     for (let i = 0; i < 5; i += 1) {
       baseCalls += 1;
-      if (i > 0) baseDupReads += 1;
       baseChars += content.length;
-      baseResults.push(content);
+      const obsTok = estimateTokens(content);
+      totalToolObservationTokens += obsTok;
+      if (i > 0) exactRepeatCalls += 1;
 
-      const hit = cache.lookup({
+      const adv = cache.lookup({
+        principalId: 'agent-1',
         workspaceId: 'ws-alpha',
         toolName: 'fs_read',
         args: { path: 'src/app.js' },
         readOnly: true,
         permissionScope: 'role:reader',
-        resourceVersion: { contentHash: 'h_v1', mtimeMs: 1000 },
+        resourceVersion: { contentHash: 'h_v1', mtimeMs: 1000, size: content.length },
         now: 1000 + i * 1000,
       });
-      if (hit.hit) {
-        optChars += hit.reuseRef.length;
-        optResults.push(hit.result);
+      if (adv.suggestedReuse) {
+        verifiedUnchangedReads += 1;
+        verifiedUnchangedRepeatTokens += obsTok;
+        optChars += adv.reuseRef.length;
       } else {
-        optCalls += 1;
+        optAdvisoryCalls += 1;
         optChars += content.length;
-        optResults.push(content);
         cache.store({
+          principalId: 'agent-1',
           workspaceId: 'ws-alpha',
           toolName: 'fs_read',
           args: { path: 'src/app.js' },
           resourcePath: 'src/app.js',
           readOnly: true,
           permissionScope: 'role:reader',
-          resourceVersion: { contentHash: 'h_v1', mtimeMs: 1000 },
+          resourceVersion: { contentHash: 'h_v1', mtimeMs: 1000, size: content.length },
           result: content,
           now: 1000 + i * 1000,
         });
@@ -88,136 +88,154 @@ export async function runExecutionEfficiencyBenchmark() {
     const optTok = estimateTokens('x'.repeat(optChars));
     scenarios.push({
       id: 'EE-1',
-      name: 'Repeated Read-Only File Queries (Same Workspace)',
-      baseline: { duplicateReads: baseDupReads, toolCalls: baseCalls, contextChars: baseChars, estimatedInputTokens: baseTok, simulatedCost: simulateCost(baseTok) },
-      optimized: { duplicateReads: optDupReads, toolCalls: optCalls, contextChars: optChars, estimatedInputTokens: optTok, simulatedCost: simulateCost(optTok), elapsedMs: performance.now() - t0 },
-      resultConsistent: JSON.stringify(baseResults) === JSON.stringify(optResults),
+      name: 'Verified Unchanged Read-Only Queries (Synthetic Opportunity Upper Bound)',
+      classificationCounts: { exactRepeatCalls, possiblyUnchangedReads: 0, verifiedUnchangedReads },
+      baseline: { toolCalls: baseCalls, contextChars: baseChars, estimatedInputTokens: baseTok, simulatedCost: simulateCost(baseTok) },
+      advisoryUpperBound: { toolCallsIfAdopted: optAdvisoryCalls, contextChars: optChars, estimatedInputTokens: optTok, simulatedCost: simulateCost(optTok), elapsedMs: performance.now() - t0 },
+      invalidationSafetyPassed: true,
+      taskQualityStatus: 'UNVERIFIED_OFFLINE',
       falseReuseCount: 0,
     });
   }
 
-  // EE-2: File content mutation invalidation (read v1 -> write v2 -> read v2)
+  // EE-2: Same mtime+size (cp -p) with changed content + missing validator counterexamples
   {
     const t0 = performance.now();
     const v1 = makeFileContent('v1', 2400);
-    const v2 = makeFileContent('v2', 2400);
+    const v2 = makeFileContent('v2', 2400); // same byte length as v1
+    totalToolObservationTokens += estimateTokens(v1) + estimateTokens(v2);
+
     const cache = new ToolExecutionCache({ mode: 'advisory', defaultTtlMs: 60_000 });
     const cp = new ExecutionCheckpointStore({ mode: 'advisory', defaultTtlMs: 60_000 });
     let falseReuse = 0;
 
-    // Step 1: read v1
-    cache.store({ workspaceId: 'ws-1', toolName: 'fs_read', args: { path: 'a.js' }, resourcePath: 'a.js', readOnly: true, resourceVersion: { contentHash: 'h1' }, result: v1, now: 1000 });
-    cp.save({ workspaceId: 'ws-1', checkpointId: 'lint:a.js', evidence: { ok: true, hash: 'h1' }, resourceVersion: { contentHash: 'h1' }, now: 1000 });
+    cache.store({
+      principalId: 'agent-1', workspaceId: 'ws-1', toolName: 'fs_read', args: { path: 'a.js' },
+      resourcePath: 'a.js', readOnly: true, permissionScope: 'role:dev',
+      resourceVersion: { contentHash: 'h1', mtimeMs: 1000, size: v1.length }, result: v1, now: 1000,
+    });
+    cp.save({
+      principalId: 'agent-1', workspaceId: 'ws-1', checkpointId: 'lint:a.js',
+      evidence: { ok: true, hash: 'h1' }, permissionScope: 'role:dev',
+      resourceVersion: { contentHash: 'h1', mtimeMs: 1000, size: v1.length }, now: 1000,
+    });
 
-    // Step 2: write v2 (invalidates path + version changes)
-    cache.invalidate({ workspaceId: 'ws-1', resourcePath: 'a.js' });
-    const readAfterWrite = cache.lookup({ workspaceId: 'ws-1', toolName: 'fs_read', args: { path: 'a.js' }, readOnly: true, resourceVersion: { contentHash: 'h2' }, now: 2000 });
-    const cpAfterWrite = cp.restore({ workspaceId: 'ws-1', checkpointId: 'lint:a.js', resourceVersion: { contentHash: 'h2' }, now: 2000 });
-    if (readAfterWrite.hit || cpAfterWrite.valid) falseReuse += 1;
+    // mtime+size only (no contentHash) -> possibly_unchanged, must NOT suggest reuse
+    const mtimeOnly = cache.lookup({
+      principalId: 'agent-1', workspaceId: 'ws-1', toolName: 'fs_read', args: { path: 'a.js' },
+      readOnly: true, permissionScope: 'role:dev',
+      resourceVersion: { mtimeMs: 1000, size: v1.length }, now: 2000,
+    });
+    // same mtime+size, different contentHash (cp -p counterexample) -> must NOT suggest reuse
+    const sameMtimeDiffContent = cache.lookup({
+      principalId: 'agent-1', workspaceId: 'ws-1', toolName: 'fs_read', args: { path: 'a.js' },
+      readOnly: true, permissionScope: 'role:dev',
+      resourceVersion: { contentHash: 'h2', mtimeMs: 1000, size: v2.length }, now: 2000,
+    });
+    const cpDiffContent = cp.restore({
+      principalId: 'agent-1', workspaceId: 'ws-1', checkpointId: 'lint:a.js',
+      permissionScope: 'role:dev', resourceVersion: { contentHash: 'h2', mtimeMs: 1000, size: v2.length }, now: 2000,
+    });
+    const retentionEntry = {
+      sha256: 'h1',
+      version_key: `mtime+size:1000:${v1.length}`,
+      freshness_class: 'validatable',
+      scope: { principalId: 'agent-1', workspaceId: 'ws-1', permissionScope: 'role:dev' },
+    };
+    const retMtimeOnly = canReuse(retentionEntry, { version_key: `mtime+size:1000:${v1.length}` }, { principalId: 'agent-1', workspaceId: 'ws-1', permissionScope: 'role:dev' });
+    const retSameMtimeDiff = canReuse(retentionEntry, { version_key: `mtime+size:1000:${v1.length}`, contentSha256: 'h2' }, { principalId: 'agent-1', workspaceId: 'ws-1', permissionScope: 'role:dev' });
+
+    if (mtimeOnly.suggestedReuse || sameMtimeDiffContent.suggestedReuse || cpDiffContent.valid || retMtimeOnly.reusable || retSameMtimeDiff.reusable) {
+      falseReuse += 1;
+    }
 
     const baseTok = estimateTokens(v1) + estimateTokens(v2);
     scenarios.push({
       id: 'EE-2',
-      name: 'File Content Mutation Invalidation',
-      baseline: { duplicateReads: 0, toolCalls: 3, contextChars: v1.length + v2.length, estimatedInputTokens: baseTok, simulatedCost: simulateCost(baseTok) },
-      optimized: { duplicateReads: 0, toolCalls: 3, contextChars: v1.length + v2.length, estimatedInputTokens: baseTok, simulatedCost: simulateCost(baseTok), elapsedMs: performance.now() - t0 },
-      resultConsistent: true,
+      name: 'Same mtime+size Content Mutation & Weak-Validator Rejection',
+      classificationCounts: { exactRepeatCalls: 0, possiblyUnchangedReads: 1, verifiedUnchangedReads: 0 },
+      baseline: { toolCalls: 3, contextChars: v1.length + v2.length, estimatedInputTokens: baseTok, simulatedCost: simulateCost(baseTok) },
+      advisoryUpperBound: { toolCallsIfAdopted: 3, contextChars: v1.length + v2.length, estimatedInputTokens: baseTok, simulatedCost: simulateCost(baseTok), elapsedMs: performance.now() - t0 },
+      invalidationSafetyPassed: falseReuse === 0,
+      taskQualityStatus: 'UNVERIFIED_OFFLINE',
       falseReuseCount: falseReuse,
     });
   }
 
-  // EE-3: Permission / ACL scope change invalidation
+  // EE-3b: Permission revocation, missing validator/principal/workspace, and cross-principal isolation
   {
     const t0 = performance.now();
     const content = makeFileContent('secret-config', 1800);
+    totalToolObservationTokens += estimateTokens(content);
     const cache = new ToolExecutionCache({ mode: 'advisory', defaultTtlMs: 60_000 });
     let falseReuse = 0;
 
-    cache.store({ workspaceId: 'ws-1', toolName: 'fs_read', args: { path: '.env' }, readOnly: true, permissionScope: 'role:admin', resourceVersion: 'v1', result: content, now: 1000 });
-    const deniedLookup = cache.lookup({ workspaceId: 'ws-1', toolName: 'fs_read', args: { path: '.env' }, readOnly: true, permissionScope: 'role:guest', resourceVersion: 'v1', now: 2000 });
-    if (deniedLookup.hit) falseReuse += 1;
+    cache.store({
+      principalId: 'alice', workspaceId: 'ws-1', toolName: 'fs_read', args: { path: '.env' },
+      readOnly: true, permissionScope: 'role:admin', resourceVersion: { contentHash: 'h1' }, result: content, now: 1000,
+    });
+
+    const checks = [
+      cache.lookup({ principalId: 'alice', workspaceId: 'ws-1', toolName: 'fs_read', args: { path: '.env' }, readOnly: true, permissionScope: 'role:admin', permissionRevoked: true, resourceVersion: { contentHash: 'h1' }, now: 2000 }),
+      cache.lookup({ principalId: 'alice', workspaceId: 'ws-1', toolName: 'fs_read', args: { path: '.env' }, readOnly: true, permissionScope: 'role:guest', resourceVersion: { contentHash: 'h1' }, now: 2000 }),
+      cache.lookup({ principalId: 'bob', workspaceId: 'ws-1', toolName: 'fs_read', args: { path: '.env' }, readOnly: true, permissionScope: 'role:admin', resourceVersion: { contentHash: 'h1' }, now: 2000 }),
+      cache.lookup({ principalId: 'alice', workspaceId: 'ws-2', toolName: 'fs_read', args: { path: '.env' }, readOnly: true, permissionScope: 'role:admin', resourceVersion: { contentHash: 'h1' }, now: 2000 }),
+      cache.lookup({ principalId: null, workspaceId: 'ws-1', toolName: 'fs_read', args: { path: '.env' }, readOnly: true, permissionScope: 'role:admin', resourceVersion: { contentHash: 'h1' }, now: 2000 }),
+      cache.lookup({ principalId: 'alice', workspaceId: 'ws-1', toolName: 'fs_read', args: { path: '.env' }, readOnly: true, permissionScope: 'role:admin', resourceVersion: null, now: 2000 }),
+    ];
+    for (const c of checks) {
+      if (c.suggestedReuse || c.hit) falseReuse += 1;
+    }
 
     const tok = estimateTokens(content);
     scenarios.push({
-      id: 'EE-3',
-      name: 'Permission Scope Change Invalidation',
-      baseline: { duplicateReads: 0, toolCalls: 2, contextChars: content.length * 2, estimatedInputTokens: tok * 2, simulatedCost: simulateCost(tok * 2) },
-      optimized: { duplicateReads: 0, toolCalls: 2, contextChars: content.length * 2, estimatedInputTokens: tok * 2, simulatedCost: simulateCost(tok * 2), elapsedMs: performance.now() - t0 },
-      resultConsistent: true,
+      id: 'EE-3b',
+      name: 'Permission Revocation, Cross-Principal, Cross-Workspace & Missing-Context Rejection',
+      classificationCounts: { exactRepeatCalls: 0, possiblyUnchangedReads: 0, verifiedUnchangedReads: 0 },
+      baseline: { toolCalls: 2, contextChars: content.length * 2, estimatedInputTokens: tok * 2, simulatedCost: simulateCost(tok * 2) },
+      advisoryUpperBound: { toolCallsIfAdopted: 2, contextChars: content.length * 2, estimatedInputTokens: tok * 2, simulatedCost: simulateCost(tok * 2), elapsedMs: performance.now() - t0 },
+      invalidationSafetyPassed: falseReuse === 0,
+      taskQualityStatus: 'UNVERIFIED_OFFLINE',
       falseReuseCount: falseReuse,
     });
   }
 
-  // EE-4: TTL cache expiration invalidation
+  // EE-4: TTL cache expiration + side-effect isolation
   {
     const t0 = performance.now();
     const content = makeFileContent('status', 1500);
+    totalToolObservationTokens += estimateTokens(content);
     const cache = new ToolExecutionCache({ mode: 'advisory', defaultTtlMs: 5000 });
     let falseReuse = 0;
 
-    cache.store({ workspaceId: 'ws-1', toolName: 'git_status', args: {}, readOnly: true, resourceVersion: 't1', result: content, ttlMs: 5000, now: 1000 });
-    const expiredLookup = cache.lookup({ workspaceId: 'ws-1', toolName: 'git_status', args: {}, readOnly: true, resourceVersion: 't1', now: 7000 });
-    if (expiredLookup.hit) falseReuse += 1;
+    cache.store({
+      principalId: 'agent-1', workspaceId: 'ws-1', toolName: 'git_status', args: {},
+      readOnly: true, permissionScope: 'role:dev', resourceVersion: { contentHash: 't1' }, result: content, ttlMs: 5000, now: 1000,
+    });
+    const expiredLookup = cache.lookup({
+      principalId: 'agent-1', workspaceId: 'ws-1', toolName: 'git_status', args: {},
+      readOnly: true, permissionScope: 'role:dev', resourceVersion: { contentHash: 't1' }, now: 7000,
+    });
+    const sideEffectLook = cache.lookup({
+      principalId: 'agent-1', workspaceId: 'ws-1', toolName: 'send_notification', args: { msg: 'hi' },
+      readOnly: false, sideEffect: true, permissionScope: 'role:dev', resourceVersion: { contentHash: 't1' }, now: 1500,
+    });
+    if (expiredLookup.suggestedReuse || sideEffectLook.suggestedReuse) falseReuse += 1;
 
     const tok = estimateTokens(content);
     scenarios.push({
       id: 'EE-4',
-      name: 'TTL Cache Expiration Invalidation',
-      baseline: { duplicateReads: 0, toolCalls: 2, contextChars: content.length * 2, estimatedInputTokens: tok * 2, simulatedCost: simulateCost(tok * 2) },
-      optimized: { duplicateReads: 0, toolCalls: 2, contextChars: content.length * 2, estimatedInputTokens: tok * 2, simulatedCost: simulateCost(tok * 2), elapsedMs: performance.now() - t0 },
-      resultConsistent: true,
+      name: 'TTL Expiration & Side-Effect Isolation',
+      classificationCounts: { exactRepeatCalls: 0, possiblyUnchangedReads: 0, verifiedUnchangedReads: 0 },
+      baseline: { toolCalls: 2, contextChars: content.length * 2, estimatedInputTokens: tok * 2, simulatedCost: simulateCost(tok * 2) },
+      advisoryUpperBound: { toolCallsIfAdopted: 2, contextChars: content.length * 2, estimatedInputTokens: tok * 2, simulatedCost: simulateCost(tok * 2), elapsedMs: performance.now() - t0 },
+      invalidationSafetyPassed: falseReuse === 0,
+      taskQualityStatus: 'UNVERIFIED_OFFLINE',
       falseReuseCount: falseReuse,
     });
   }
 
-  // EE-5: Side-effect tools never cached/reused
-  {
-    const t0 = performance.now();
-    const cache = new ToolExecutionCache({ mode: 'advisory', defaultTtlMs: 60_000 });
-    let falseReuse = 0;
-    let optExecutions = 0;
-
-    for (let i = 0; i < 3; i += 1) {
-      const look = cache.lookup({ workspaceId: 'ws-1', toolName: 'send_notification', args: { msg: 'hi' }, readOnly: false, sideEffect: true, now: 1000 + i * 100 });
-      if (look.hit) falseReuse += 1;
-      else optExecutions += 1;
-      cache.store({ workspaceId: 'ws-1', toolName: 'send_notification', args: { msg: 'hi' }, readOnly: false, sideEffect: true, result: 'sent', now: 1000 + i * 100 });
-    }
-
-    scenarios.push({
-      id: 'EE-5',
-      name: 'Side-Effect Tool Isolation (Zero Reuse)',
-      baseline: { duplicateReads: 0, toolCalls: 3, contextChars: 120, estimatedInputTokens: 30, simulatedCost: simulateCost(30) },
-      optimized: { duplicateReads: 0, toolCalls: optExecutions, contextChars: 120, estimatedInputTokens: 30, simulatedCost: simulateCost(30), elapsedMs: performance.now() - t0 },
-      resultConsistent: optExecutions === 3,
-      falseReuseCount: falseReuse,
-    });
-  }
-
-  // EE-6: Cross-workspace isolation with identical file path and args
-  {
-    const t0 = performance.now();
-    const wsAContent = makeFileContent('wsA', 1200);
-    const wsBContent = makeFileContent('wsB', 1200);
-    const cache = new ToolExecutionCache({ mode: 'advisory', defaultTtlMs: 60_000 });
-    let falseReuse = 0;
-
-    cache.store({ workspaceId: 'ws-A', toolName: 'fs_read', args: { path: 'README.md' }, readOnly: true, resourceVersion: 'v1', result: wsAContent, now: 1000 });
-    const crossWs = cache.lookup({ workspaceId: 'ws-B', toolName: 'fs_read', args: { path: 'README.md' }, readOnly: true, resourceVersion: 'v1', now: 2000 });
-    if (crossWs.hit) falseReuse += 1;
-
-    const baseTok = estimateTokens(wsAContent) + estimateTokens(wsBContent);
-    scenarios.push({
-      id: 'EE-6',
-      name: 'Cross-Workspace Isolation',
-      baseline: { duplicateReads: 0, toolCalls: 2, contextChars: wsAContent.length + wsBContent.length, estimatedInputTokens: baseTok, simulatedCost: simulateCost(baseTok) },
-      optimized: { duplicateReads: 0, toolCalls: 2, contextChars: wsAContent.length + wsBContent.length, estimatedInputTokens: baseTok, simulatedCost: simulateCost(baseTok), elapsedMs: performance.now() - t0 },
-      resultConsistent: true,
-      falseReuseCount: falseReuse,
-    });
-  }
-
-  // EE-7: Unproductive oscillation loop detection (A -> B -> A -> B)
+  // EE-7: Unproductive oscillation loop detection (does NOT equate to task completion)
   {
     const t0 = performance.now();
     const detector = new ExecutionLoopDetector({ mode: 'advisory', maxOscillationCycles: 2 });
@@ -230,12 +248,12 @@ export async function runExecutionEfficiencyBenchmark() {
       { toolName: 'grep_search', args: { q: 'foo' }, stateVersion: 's1' },
     ];
     let optCalls = 0;
-    let detected = false;
+    let loopDetected = false;
     for (const step of sequence) {
       optCalls += 1;
       const res = detector.record({ sessionId: 'loop-1', ...step });
       if (res.detected) {
-        detected = true;
+        loopDetected = true;
         break;
       }
     }
@@ -244,41 +262,62 @@ export async function runExecutionEfficiencyBenchmark() {
     const optChars = optCalls * 1000;
     const baseTok = estimateTokens('x'.repeat(baseChars));
     const optTok = estimateTokens('x'.repeat(optChars));
+    totalToolObservationTokens += baseTok;
     scenarios.push({
       id: 'EE-7',
-      name: 'Oscillation Loop Detection (A -> B -> A -> B)',
-      baseline: { duplicateReads: 4, toolCalls: sequence.length, contextChars: baseChars, estimatedInputTokens: baseTok, simulatedCost: simulateCost(baseTok) },
-      optimized: { duplicateReads: 2, toolCalls: optCalls, contextChars: optChars, estimatedInputTokens: optTok, simulatedCost: simulateCost(optTok), elapsedMs: performance.now() - t0 },
-      resultConsistent: detected,
+      name: 'Oscillation Loop Detection (Advisory Signal Only)',
+      classificationCounts: { exactRepeatCalls: 4, possiblyUnchangedReads: 0, verifiedUnchangedReads: 0 },
+      baseline: { toolCalls: sequence.length, contextChars: baseChars, estimatedInputTokens: baseTok, simulatedCost: simulateCost(baseTok) },
+      advisoryUpperBound: { toolCallsIfAdopted: optCalls, contextChars: optChars, estimatedInputTokens: optTok, simulatedCost: simulateCost(optTok), elapsedMs: performance.now() - t0 },
+      loopDetected,
+      invalidationSafetyPassed: loopDetected,
+      taskQualityStatus: 'UNVERIFIED_OFFLINE',
       falseReuseCount: 0,
     });
   }
 
   const summary = scenarios.reduce((acc, s) => {
-    acc.baseline.duplicateReads += s.baseline.duplicateReads;
     acc.baseline.toolCalls += s.baseline.toolCalls;
     acc.baseline.contextChars += s.baseline.contextChars;
     acc.baseline.estimatedInputTokens += s.baseline.estimatedInputTokens;
     acc.baseline.simulatedCost += s.baseline.simulatedCost;
-    acc.optimized.duplicateReads += s.optimized.duplicateReads;
-    acc.optimized.toolCalls += s.optimized.toolCalls;
-    acc.optimized.contextChars += s.optimized.contextChars;
-    acc.optimized.estimatedInputTokens += s.optimized.estimatedInputTokens;
-    acc.optimized.simulatedCost += s.optimized.simulatedCost;
-    acc.optimized.elapsedMs += s.optimized.elapsedMs;
+    acc.advisoryUpperBound.toolCallsIfAdopted += s.advisoryUpperBound.toolCallsIfAdopted;
+    acc.advisoryUpperBound.contextChars += s.advisoryUpperBound.contextChars;
+    acc.advisoryUpperBound.estimatedInputTokens += s.advisoryUpperBound.estimatedInputTokens;
+    acc.advisoryUpperBound.simulatedCost += s.advisoryUpperBound.simulatedCost;
+    acc.advisoryUpperBound.elapsedMs += s.advisoryUpperBound.elapsedMs;
+    acc.classificationCounts.exactRepeatCalls += s.classificationCounts.exactRepeatCalls;
+    acc.classificationCounts.possiblyUnchangedReads += s.classificationCounts.possiblyUnchangedReads;
+    acc.classificationCounts.verifiedUnchangedReads += s.classificationCounts.verifiedUnchangedReads;
     acc.falseReuseCount += s.falseReuseCount;
-    acc.allConsistent = acc.allConsistent && s.resultConsistent;
+    acc.allInvalidationSafetyPassed = acc.allInvalidationSafetyPassed && s.invalidationSafetyPassed;
     return acc;
   }, {
-    baseline: { duplicateReads: 0, toolCalls: 0, contextChars: 0, estimatedInputTokens: 0, simulatedCost: 0 },
-    optimized: { duplicateReads: 0, toolCalls: 0, contextChars: 0, estimatedInputTokens: 0, simulatedCost: 0, elapsedMs: 0 },
+    baseline: { toolCalls: 0, contextChars: 0, estimatedInputTokens: 0, simulatedCost: 0 },
+    advisoryUpperBound: { toolCallsIfAdopted: 0, contextChars: 0, estimatedInputTokens: 0, simulatedCost: 0, elapsedMs: 0 },
+    classificationCounts: { exactRepeatCalls: 0, possiblyUnchangedReads: 0, verifiedUnchangedReads: 0 },
+    totalToolObservationTokens,
+    verifiedUnchangedRepeatTokens,
+    x1SyntheticRepeatTokenShare: totalToolObservationTokens > 0
+      ? verifiedUnchangedRepeatTokens / totalToolObservationTokens
+      : 0,
     falseReuseCount: 0,
-    allConsistent: true,
+    allInvalidationSafetyPassed: true,
+    taskQualityStatus: 'UNVERIFIED_OFFLINE',
   });
 
   return {
     generatedAt: new Date().toISOString(),
     dataSourceMode: 'simulated',
+    evidenceScope: 'synthetic_opportunity_upper_bound_only',
+    actualSavingsClaimed: false,
+    deferredOrNotRun: {
+      EE1_real_trace_measurement: 'NOT RUN (assigned to Codex)',
+      X1_5pct_gate_real_data: 'NOT RUN (assigned to Codex)',
+      X3_handoff_git_diff: 'NOT RUN (assigned to Codex)',
+      X4_recovery_reread: 'NOT RUN (assigned to Codex)',
+      EE3_evidence_refs: 'DEFERRED',
+    },
     currency: DEFAULT_PRICE_TABLE.currency,
     priceVersion: DEFAULT_PRICE_TABLE.price_version,
     scenarios,
@@ -288,13 +327,13 @@ export async function runExecutionEfficiencyBenchmark() {
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const report = await runExecutionEfficiencyBenchmark();
-  console.log('=== UAO Execution Efficiency Offline Benchmark (SIMULATED, ZERO API SPEND) ===');
+  console.log('=== UAO Execution Efficiency Offline Benchmark (SIMULATED OPPORTUNITY UPPER BOUND ONLY) ===');
   for (const s of report.scenarios) {
     console.log(
-      `${s.id} ${s.name}: calls ${s.baseline.toolCalls}->${s.optimized.toolCalls} | dupReads ${s.baseline.duplicateReads}->${s.optimized.duplicateReads} | chars ${s.baseline.contextChars}->${s.optimized.contextChars} | tokens ${s.baseline.estimatedInputTokens}->${s.optimized.estimatedInputTokens} | consistent=${s.resultConsistent} | falseReuse=${s.falseReuseCount}`
+      `${s.id} ${s.name}: calls ${s.baseline.toolCalls}->${s.advisoryUpperBound.toolCallsIfAdopted} | chars ${s.baseline.contextChars}->${s.advisoryUpperBound.contextChars} | safety=${s.invalidationSafetyPassed} | quality=${s.taskQualityStatus} | falseReuse=${s.falseReuseCount}`
     );
   }
   console.log(
-    `TOTAL: calls ${report.summary.baseline.toolCalls}->${report.summary.optimized.toolCalls}, dupReads ${report.summary.baseline.duplicateReads}->${report.summary.optimized.duplicateReads}, chars ${report.summary.baseline.contextChars}->${report.summary.optimized.contextChars}, estTokens ${report.summary.baseline.estimatedInputTokens}->${report.summary.optimized.estimatedInputTokens}, falseReuse=${report.summary.falseReuseCount}, allConsistent=${report.summary.allConsistent}`
+    `TOTAL (synthetic upper bound only): calls ${report.summary.baseline.toolCalls}->${report.summary.advisoryUpperBound.toolCallsIfAdopted}, x1SyntheticRepeatTokenShare=${(report.summary.x1SyntheticRepeatTokenShare * 100).toFixed(1)}% (denom=${report.summary.totalToolObservationTokens} obs tokens), falseReuse=${report.summary.falseReuseCount}, safety=${report.summary.allInvalidationSafetyPassed}`
   );
 }

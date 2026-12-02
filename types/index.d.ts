@@ -526,6 +526,14 @@ export const PRICE_SOURCES: readonly string[];
 export const CN_PUBLIC_HOLIDAYS_2026: readonly string[];
 export const CNY_DEEPSEEK_PRICE_TABLE: PriceTable;
 export const EXECUTION_EFFICIENCY_MODES: readonly ['off', 'shadow', 'advisory'];
+export const FRESHNESS_CLASSES: readonly ['immutable', 'validatable', 'volatile', 'side_effect'];
+
+export function canReuse(
+  entry: Record<string, unknown>,
+  currentValidator?: Record<string, unknown> | null,
+  principal?: Record<string, unknown> | null,
+  opts?: { now?: number },
+): { reusable: boolean; advisoryOnly: boolean; classification: string; reason: string };
 
 export function isPeakAt(at?: number, table?: PriceTable, scheduleOverride?: Record<string, unknown> | null): boolean;
 export function priceBillItem(item: Record<string, unknown>, opts?: { at?: number; table?: PriceTable; provider?: string | null; fallbackModel?: string | null }): Record<string, unknown>;

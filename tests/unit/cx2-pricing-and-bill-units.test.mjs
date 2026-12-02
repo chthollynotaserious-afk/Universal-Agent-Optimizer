@@ -116,7 +116,61 @@ test('unknown models default to UNKNOWN without silent fallback, while UAO_PRICE
     optimizedUsage: { cacheMiss: 500, output: 100 },
   });
   assert.equal(tracker.report().unknownCount, 1);
+  assert.equal(tracker.report().costCompleteness, 'unknown');
+  assert.equal(tracker.report().savingsPct, 'UNKNOWN');
   assert.equal(Number.isNaN(tracker.report().netSavings), false);
+});
+
+test('missing usage, fuzzy matches, partial completeness, and currency isolation behave safely', () => {
+  const missingUsage = priceUsage({}, { model: 'deepseek-chat' });
+  assert.equal(missingUsage.usageMissing, true);
+  assert.equal(missingUsage.cost.total, 'UNKNOWN');
+  assert.equal(missingUsage.cost.costSource, 'UNKNOWN');
+
+  const nullUsage = priceUsage(null, { model: 'deepseek-chat' });
+  assert.equal(nullUsage.usageMissing, true);
+  assert.equal(nullUsage.cost.total, 'UNKNOWN');
+
+  const fuzzy = priceUsage({ cacheMiss: 1_000_000, output: 0 }, { model: 'openai/gpt-4o-mini-2024-07-18' });
+  assert.equal(fuzzy.cost.estimated, true);
+  assert.equal(fuzzy.cost.costSource, 'estimated');
+  assert.equal(fuzzy.cost.matchType, 'fuzzy');
+
+  // Partial completeness in UniversalTokenLedger & CostTracker must not emit a definite total or savingsPct
+  const ledger = new UniversalTokenLedger();
+  ledger.record({ model: 'gpt-4o-mini', usage: { prompt_tokens: 1000, completion_tokens: 100 } });
+  ledger.record({ model: 'nonexistent-model-xyz', usage: { prompt_tokens: 1000, completion_tokens: 100 } });
+  const partialSum = ledger.summary();
+  assert.equal(partialSum.costCompleteness, 'partial');
+  assert.equal(partialSum.totalCost, 'UNKNOWN');
+  assert.ok(partialSum.knownTotalCost > 0);
+  assert.equal(partialSum.unknownCostCalls, 1);
+
+  // Mixed currency isolation (USD + CNY)
+  ledger.record({ model: 'deepseek-flash', usage: { cacheMiss: 1000, output: 100 }, priceTable: CNY_DEEPSEEK_PRICE_TABLE });
+  const mixedSum = ledger.summary();
+  assert.equal(mixedSum.currency, 'MIXED');
+  assert.equal(mixedSum.currencyMixed, true);
+  assert.equal(mixedSum.costCompleteness, 'mixed_currency');
+  assert.equal(mixedSum.totalCost, 'UNKNOWN');
+  assert.ok(mixedSum.byCurrency.USD && mixedSum.byCurrency.CNY);
+
+  const tracker = new CostTracker();
+  tracker.trackStep({
+    sessionId: 's1', model: 'gpt-4o-mini', provider: 'openai',
+    baselineUsage: { prompt_tokens: 10000, completion_tokens: 100 },
+    optimizedUsage: { prompt_tokens: 2000, completion_tokens: 100 },
+  });
+  tracker.trackStep({
+    sessionId: 's2', model: 'nonexistent-model-xyz', provider: 'custom',
+    baselineUsage: { prompt_tokens: 10000, completion_tokens: 100 },
+    optimizedUsage: { prompt_tokens: 2000, completion_tokens: 100 },
+  });
+  const rep = tracker.report();
+  assert.equal(rep.costCompleteness, 'partial');
+  assert.equal(rep.savingsPct, 'UNKNOWN');
+  assert.equal(rep.netSavings, 'UNKNOWN');
+  assert.ok(rep.knownNetSavings > 0);
 });
 
 test('cache-economics derives readMultiplier from real price table and rejects r=0.02, T=12, S/I=0.5 rewrite', () => {

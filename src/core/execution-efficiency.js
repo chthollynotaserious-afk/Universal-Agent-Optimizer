@@ -1,12 +1,13 @@
 /**
- * Execution Efficiency Primitives (Default Off / Offline Shadow)
+ * Execution Efficiency Primitives (Default Off / Advisory-Only)
  *
- * Provides safe, fail-closed execution-level efficiency primitives:
- *   - ToolExecutionCache: version-, permission-, workspace-, and TTL-aware read-only result reuse
+ * Converged fail-closed primitives aligned with tool-output-retention & turn-guard:
+ *   - ToolExecutionCache: version-, permission-, principal-, workspace-, and TTL-aware advisory cache
  *   - ExecutionLoopDetector: detects consecutive repeats, A->B->A->B oscillation, and error loops
- *   - ExecutionCheckpointStore: stores verified read-only execution checkpoints with strict invalidation
+ *   - ExecutionCheckpointStore: stores verified read-only checkpoints with strict invalidation
  *
- * Default mode is 'off' and this module is NOT wired into live host request paths.
+ * Default mode is 'off', 'advisory' only returns suggestions (never auto-skips tool execution),
+ * and this module is NOT wired into live host request paths.
  */
 
 import crypto from 'node:crypto';
@@ -24,28 +25,41 @@ function sha256Short(text, len = 16) {
   return crypto.createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex').slice(0, len);
 }
 
-function normalizeVersionToken(resourceVersion) {
-  if (resourceVersion == null) return 'none';
+/**
+ * Extract a trusted content-verified version token.
+ * mtimeMs + size alone is NOT sufficient proof that content is unchanged.
+ */
+function normalizeTrustedVersionToken(resourceVersion) {
+  if (resourceVersion == null) return null;
   if (typeof resourceVersion === 'string' || typeof resourceVersion === 'number') {
-    return String(resourceVersion);
+    const s = String(resourceVersion).trim();
+    if (!s || s.startsWith('mtime+size:')) return null;
+    return s;
   }
+  if (typeof resourceVersion !== 'object') return null;
+  const strongVer = resourceVersion.contentHash ?? resourceVersion.sha256 ?? resourceVersion.version ?? resourceVersion.commit ?? resourceVersion.blob ?? resourceVersion.revision ?? resourceVersion.etag ?? null;
+  if (!strongVer) return null;
   return sha256Short(stableStringify({
-    contentHash: resourceVersion.contentHash ?? null,
+    strongVer,
     mtimeMs: resourceVersion.mtimeMs ?? null,
     size: resourceVersion.size ?? null,
-    version: resourceVersion.version ?? null,
   }), 20);
 }
 
 function normalizePermissionScope(permissionScope) {
-  if (permissionScope == null) return 'none';
+  if (permissionScope == null || permissionScope === '') return null;
   if (typeof permissionScope === 'string') return permissionScope;
   return sha256Short(stableStringify(permissionScope), 16);
 }
 
 /**
- * Version-aware, permission-aware, workspace-isolated read-only tool result cache.
- * Fail-closed: tools with sideEffect=true or readOnly!==true are never cached or reused.
+ * Version-aware, permission-aware, principal- & workspace-isolated read-only advisory cache.
+ * Fail-closed:
+ *   - sideEffect=true or readOnly!==true is never cached/reused
+ *   - missing principalId / workspaceId / permissionScope / trusted resourceVersion / validator -> denied
+ *   - permissionRevoked=true -> denied
+ *   - mtime+size without contentHash -> denied (possibly_unchanged only, never reused)
+ *   - advisory mode returns suggestion only (hit: false, suggestedReuse: true, advisoryOnly: true)
  */
 export class ToolExecutionCache {
   constructor({
@@ -59,80 +73,126 @@ export class ToolExecutionCache {
     this.entries = new Map();
     this.stats = {
       lookups: 0,
-      hits: 0,
+      advisorySuggestions: 0,
       misses: 0,
       shadowHits: 0,
       bypassedOff: 0,
       bypassedSideEffect: 0,
+      rejectedUnsafeContext: 0,
       expired: 0,
       invalidated: 0,
     };
   }
 
   _buildKey({
-    workspaceId = 'default',
-    toolName = '',
+    principalId,
+    workspaceId,
+    toolName,
     args = {},
-    permissionScope = null,
-    resourceVersion = null,
+    permissionScope,
+    versionToken,
   }) {
     const argsHash = sha256Short(stableStringify(args ?? {}), 16);
     const permHash = normalizePermissionScope(permissionScope);
-    const verHash = normalizeVersionToken(resourceVersion);
-    return `${String(workspaceId)}|${String(toolName)}|${argsHash}|${permHash}|${verHash}`;
+    return `${String(principalId)}|${String(workspaceId)}|${String(toolName)}|${argsHash}|${permHash}|${versionToken}`;
   }
 
   lookup({
-    workspaceId = 'default',
+    principalId = null,
+    workspaceId = null,
     toolName = '',
     args = {},
     readOnly = false,
     sideEffect = false,
     permissionScope = null,
+    permissionRevoked = false,
     resourceVersion = null,
+    validator = null,
     now = Date.now(),
   } = {}) {
     this.stats.lookups += 1;
+    const deny = (reason, classification = 'not_reusable', extra = {}) => ({
+      hit: false,
+      suggestedReuse: false,
+      advisoryOnly: true,
+      mode: this.mode,
+      classification,
+      reason,
+      ...extra,
+    });
+
     if (this.mode === 'off') {
       this.stats.bypassedOff += 1;
-      return { hit: false, mode: this.mode, reason: 'mode_off' };
+      return deny('mode_off');
     }
     if (!readOnly || sideEffect === true) {
       this.stats.bypassedSideEffect += 1;
-      return { hit: false, mode: this.mode, reason: 'not_read_only' };
+      return deny('not_read_only');
+    }
+    if (permissionRevoked === true || validator?.permissionRevoked === true) {
+      this.stats.rejectedUnsafeContext += 1;
+      return deny('permission_revoked');
+    }
+    const permToken = normalizePermissionScope(permissionScope);
+    const activeVersion = validator?.resourceVersion ?? resourceVersion;
+    const versionToken = normalizeTrustedVersionToken(activeVersion);
+    if (!principalId || !workspaceId || !permToken) {
+      this.stats.rejectedUnsafeContext += 1;
+      return deny('missing_principal_workspace_or_permission');
+    }
+    if (!activeVersion) {
+      this.stats.rejectedUnsafeContext += 1;
+      return deny('missing_validator_or_version');
+    }
+    if (!versionToken) {
+      this.stats.rejectedUnsafeContext += 1;
+      return deny('mtime_size_not_content_proof', 'possibly_unchanged');
     }
 
-    const key = this._buildKey({ workspaceId, toolName, args, permissionScope, resourceVersion });
+    const key = this._buildKey({
+      principalId,
+      workspaceId,
+      toolName,
+      args,
+      permissionScope: permToken,
+      versionToken,
+    });
     const rec = this.entries.get(key);
     if (!rec) {
       this.stats.misses += 1;
-      return { hit: false, mode: this.mode, reason: 'miss', key };
+      return deny('miss', 'not_reusable', { key });
     }
 
     if (now > rec.expiresAt) {
       this.entries.delete(key);
       this.stats.expired += 1;
       this.stats.misses += 1;
-      return { hit: false, mode: this.mode, reason: 'ttl_expired', key };
+      return deny('ttl_expired', 'not_reusable', { key });
     }
 
     if (this.mode === 'shadow') {
       this.stats.shadowHits += 1;
       return {
         hit: false,
-        wouldHit: true,
+        suggestedReuse: false,
+        wouldSuggestReuse: true,
+        advisoryOnly: true,
         mode: 'shadow',
+        classification: 'verified_unchanged',
         reason: 'shadow_only',
         key,
         reuseRef: rec.reuseRef,
       };
     }
 
-    this.stats.hits += 1;
+    this.stats.advisorySuggestions += 1;
     return {
-      hit: true,
-      mode: this.mode,
-      reason: 'cache_hit',
+      hit: false,
+      suggestedReuse: true,
+      advisoryOnly: true,
+      mode: 'advisory',
+      classification: 'verified_unchanged',
+      reason: 'advisory_suggestion',
       key,
       result: rec.result,
       reuseRef: rec.reuseRef,
@@ -141,31 +201,47 @@ export class ToolExecutionCache {
   }
 
   store({
-    workspaceId = 'default',
+    principalId = null,
+    workspaceId = null,
     toolName = '',
     args = {},
     resourcePath = null,
     readOnly = false,
     sideEffect = false,
     permissionScope = null,
+    permissionRevoked = false,
     resourceVersion = null,
     result = '',
     ttlMs = this.defaultTtlMs,
     now = Date.now(),
   } = {}) {
-    if (this.mode === 'off' || !readOnly || sideEffect === true) {
-      return { stored: false, reason: this.mode === 'off' ? 'mode_off' : 'not_read_only' };
+    if (this.mode === 'off' || !readOnly || sideEffect === true || permissionRevoked === true) {
+      return { stored: false, reason: this.mode === 'off' ? 'mode_off' : 'not_cacheable' };
     }
-    const key = this._buildKey({ workspaceId, toolName, args, permissionScope, resourceVersion });
+    const permToken = normalizePermissionScope(permissionScope);
+    const versionToken = normalizeTrustedVersionToken(resourceVersion);
+    if (!principalId || !workspaceId || !permToken || !versionToken) {
+      return { stored: false, reason: 'missing_trusted_context_or_version' };
+    }
+
+    const key = this._buildKey({
+      principalId,
+      workspaceId,
+      toolName,
+      args,
+      permissionScope: permToken,
+      versionToken,
+    });
     if (!this.entries.has(key) && this.entries.size >= this.maxEntries) {
       const oldestKey = this.entries.keys().next().value;
       this.entries.delete(oldestKey);
     }
     const text = typeof result === 'string' ? result : stableStringify(result ?? '');
     const digest = sha256Short(text, 12);
-    const reuseRef = `[CachedToolResult: tool=${toolName}, sha256=${digest}, chars=${text.length}, ver=${normalizeVersionToken(resourceVersion)}]`;
+    const reuseRef = `[CachedToolResult: tool=${toolName}, sha256=${digest}, chars=${text.length}, ver=${versionToken}]`;
     this.entries.set(key, {
       key,
+      principalId: String(principalId),
       workspaceId: String(workspaceId),
       resourcePath: resourcePath ? String(resourcePath) : null,
       toolName: String(toolName),
@@ -178,12 +254,13 @@ export class ToolExecutionCache {
     return { stored: true, key, reuseRef };
   }
 
-  invalidate({ workspaceId = null, resourcePath = null } = {}) {
+  invalidate({ principalId = null, workspaceId = null, resourcePath = null } = {}) {
     let removed = 0;
     for (const [k, rec] of this.entries.entries()) {
+      const matchPrincipal = principalId == null || rec.principalId === String(principalId);
       const matchWs = workspaceId == null || rec.workspaceId === String(workspaceId);
       const matchPath = resourcePath == null || rec.resourcePath === String(resourcePath);
-      if (matchWs && matchPath) {
+      if (matchPrincipal && matchWs && matchPath) {
         this.entries.delete(k);
         removed += 1;
       }
@@ -228,7 +305,7 @@ export class ExecutionLoopDetector {
     error = null,
   } = {}) {
     if (this.mode === 'off') {
-      return { detected: false, mode: 'off', kind: null, evidence: null };
+      return { detected: false, advisoryOnly: true, mode: 'off', kind: null, evidence: null };
     }
 
     const sig = `${String(toolName)}|${sha256Short(stableStringify(args ?? {}), 12)}|${stateVersion ?? 'no_ver'}`;
@@ -241,6 +318,7 @@ export class ExecutionLoopDetector {
       if (count >= this.maxRepeatedErrors) {
         return {
           detected: true,
+          advisoryOnly: true,
           mode: this.mode,
           kind: 'repeated_error_loop',
           evidence: { toolName, count, threshold: this.maxRepeatedErrors },
@@ -253,7 +331,6 @@ export class ExecutionLoopDetector {
     if (hist.length > this.windowSize) hist.shift();
     this.historyBySession.set(sessionId, hist);
 
-    // Consecutive identical check
     let consecutive = 0;
     for (let i = hist.length - 1; i >= 0; i -= 1) {
       if (hist[i] === sig) consecutive += 1;
@@ -262,13 +339,13 @@ export class ExecutionLoopDetector {
     if (consecutive >= this.maxConsecutiveIdentical) {
       return {
         detected: true,
+        advisoryOnly: true,
         mode: this.mode,
         kind: 'consecutive_identical_loop',
         evidence: { toolName, count: consecutive, threshold: this.maxConsecutiveIdentical },
       };
     }
 
-    // Oscillation A -> B -> A -> B check
     const needed = this.maxOscillationCycles * 2;
     if (hist.length >= needed) {
       const tail = hist.slice(-needed);
@@ -285,6 +362,7 @@ export class ExecutionLoopDetector {
         if (matches) {
           return {
             detected: true,
+            advisoryOnly: true,
             mode: this.mode,
             kind: 'oscillation_loop',
             evidence: { cycleLength: 2, cycles: this.maxOscillationCycles, tools: [a.split('|')[0], b.split('|')[0]] },
@@ -293,13 +371,13 @@ export class ExecutionLoopDetector {
       }
     }
 
-    return { detected: false, mode: this.mode, kind: null, evidence: null };
+    return { detected: false, advisoryOnly: true, mode: this.mode, kind: null, evidence: null };
   }
 }
 
 /**
- * Stores verified read-only execution checkpoints bound to workspace, resourceVersion,
- * permissionScope, and TTL so stale evidence is never reused.
+ * Stores verified read-only execution checkpoints bound to principal, workspace,
+ * trusted resourceVersion, permissionScope, and TTL.
  */
 export class ExecutionCheckpointStore {
   constructor({ mode = 'off', defaultTtlMs = 5 * 60_000 } = {}) {
@@ -308,56 +386,74 @@ export class ExecutionCheckpointStore {
     this.checkpoints = new Map();
   }
 
-  _key(workspaceId, checkpointId) {
-    return `${String(workspaceId)}|${String(checkpointId)}`;
+  _key(principalId, workspaceId, checkpointId) {
+    return `${String(principalId)}|${String(workspaceId)}|${String(checkpointId)}`;
   }
 
   save({
-    workspaceId = 'default',
+    principalId = null,
+    workspaceId = null,
     checkpointId,
     evidence,
     resourceVersion = null,
     permissionScope = null,
+    permissionRevoked = false,
     ttlMs = this.defaultTtlMs,
     now = Date.now(),
   } = {}) {
-    if (this.mode === 'off' || !checkpointId) return { saved: false, reason: this.mode === 'off' ? 'mode_off' : 'missing_id' };
-    const k = this._key(workspaceId, checkpointId);
+    if (this.mode === 'off' || !checkpointId || permissionRevoked === true) {
+      return { saved: false, reason: this.mode === 'off' ? 'mode_off' : 'invalid_context' };
+    }
+    const versionToken = normalizeTrustedVersionToken(resourceVersion);
+    const permissionToken = normalizePermissionScope(permissionScope);
+    if (!principalId || !workspaceId || !versionToken || !permissionToken) {
+      return { saved: false, reason: 'missing_trusted_context_or_version' };
+    }
+    const k = this._key(principalId, workspaceId, checkpointId);
     this.checkpoints.set(k, {
       checkpointId: String(checkpointId),
+      principalId: String(principalId),
       workspaceId: String(workspaceId),
       evidence,
-      versionToken: normalizeVersionToken(resourceVersion),
-      permissionToken: normalizePermissionScope(permissionScope),
+      versionToken,
+      permissionToken,
       expiresAt: now + Math.max(1, Number(ttlMs) || this.defaultTtlMs),
     });
     return { saved: true, key: k };
   }
 
   restore({
-    workspaceId = 'default',
+    principalId = null,
+    workspaceId = null,
     checkpointId,
     resourceVersion = null,
     permissionScope = null,
+    permissionRevoked = false,
     now = Date.now(),
   } = {}) {
-    if (this.mode === 'off') return { valid: false, reason: 'mode_off' };
-    const k = this._key(workspaceId, checkpointId);
+    if (this.mode === 'off') return { valid: false, advisoryOnly: true, reason: 'mode_off' };
+    if (permissionRevoked === true) return { valid: false, advisoryOnly: true, reason: 'permission_revoked' };
+    const permToken = normalizePermissionScope(permissionScope);
+    const versionToken = normalizeTrustedVersionToken(resourceVersion);
+    if (!principalId || !workspaceId || !permToken || !versionToken) {
+      return { valid: false, advisoryOnly: true, reason: 'missing_trusted_context_or_version' };
+    }
+    const k = this._key(principalId, workspaceId, checkpointId);
     const cp = this.checkpoints.get(k);
-    if (!cp) return { valid: false, reason: 'not_found' };
+    if (!cp) return { valid: false, advisoryOnly: true, reason: 'not_found' };
     if (now > cp.expiresAt) {
       this.checkpoints.delete(k);
-      return { valid: false, reason: 'ttl_expired' };
+      return { valid: false, advisoryOnly: true, reason: 'ttl_expired' };
     }
-    if (cp.versionToken !== normalizeVersionToken(resourceVersion)) {
-      return { valid: false, reason: 'version_mismatch' };
+    if (cp.versionToken !== versionToken) {
+      return { valid: false, advisoryOnly: true, reason: 'version_mismatch' };
     }
-    if (cp.permissionToken !== normalizePermissionScope(permissionScope)) {
-      return { valid: false, reason: 'permission_mismatch' };
+    if (cp.permissionToken !== permToken) {
+      return { valid: false, advisoryOnly: true, reason: 'permission_mismatch' };
     }
     if (this.mode === 'shadow') {
-      return { valid: false, wouldRestore: true, reason: 'shadow_only', evidence: cp.evidence };
+      return { valid: false, wouldRestore: true, advisoryOnly: true, reason: 'shadow_only', evidence: cp.evidence };
     }
-    return { valid: true, reason: 'checkpoint_valid', evidence: cp.evidence };
+    return { valid: true, advisoryOnly: true, reason: 'checkpoint_valid', evidence: cp.evidence };
   }
 }

@@ -50,7 +50,11 @@ export {
   commitUniversalDedupState,
   DEFAULT_UNIVERSAL_DEDUP_CONFIG,
 } from './core/static-context-dedup.js';
-export { ToolResultRetentionStore } from './core/tool-output-retention.js';
+export {
+  ToolResultRetentionStore,
+  FRESHNESS_CLASSES,
+  canReuse,
+} from './core/tool-output-retention.js';
 export { canAccessScope, selectUniversalContext } from './core/context-selector.js';
 
 export { BaseAgentAdapter } from './adapters/base.js';
