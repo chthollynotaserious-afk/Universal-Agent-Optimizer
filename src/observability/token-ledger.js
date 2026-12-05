@@ -63,7 +63,7 @@ export class UniversalTokenLedger {
     const activeTable = priceTable || this.priceTable;
     const priced = priceUsage(usage, { model, at: ts, table: activeTable, provider });
     const buckets = priced.buckets;
-    const safeOverhead = Math.max(0, Number(overheadCost) || 0);
+    const safeOverhead = readAmount(overheadCost) ?? 0;
     const isUnknownCost = priced.cost.total === 'UNKNOWN' || !Number.isFinite(Number(priced.cost.total));
     const entry = {
       ts,

@@ -137,6 +137,29 @@ test('reloaded ledger preserves genuine zero, unknown API costs, and legacy tota
   assert.equal(fs.readFileSync(file, 'utf8'), data);
 });
 
+test('record and reload use the same validation for optional overhead', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uao-ledger-overhead-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'ledger.jsonl');
+  const ledger = new UniversalTokenLedger({ file });
+
+  for (const [overheadCost, expected] of [[true, 0], [Infinity, 0], ['0.0005', 0.0005]]) {
+    const entry = ledger.record({
+      provider: 'openai',
+      model: 'gpt-4o-mini',
+      usage: { input: 1000, output: 100 },
+      overheadCost,
+    });
+    assert.equal(entry.overheadCost, expected);
+    assert.equal(entry.totalCost, entry.cost.total + expected);
+  }
+
+  const reloaded = new UniversalTokenLedger({ file });
+  assert.deepEqual(reloaded.entries, ledger.entries);
+  assert.equal(reloaded.summary().overheadCost, 0.0005);
+  assert.deepEqual(reloaded.summary(), ledger.summary());
+});
+
 test('CostTracker, CacheTracker, and AuditLog work cohesively', () => {
   const costTracker = new CostTracker();
   costTracker.trackStep({
