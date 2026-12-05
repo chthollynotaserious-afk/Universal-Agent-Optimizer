@@ -828,9 +828,13 @@ export function ratesAt(model, at = Date.now(), table = DEFAULT_PRICE_TABLE, pro
   };
 }
 
-function metric(value) {
+function finiteNumeric(value) {
   return (typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))
-    && Number.isFinite(Number(value)) && Number(value) >= 0;
+    && Number.isFinite(Number(value));
+}
+
+function metric(value) {
+  return finiteNumeric(value) && Number(value) >= 0;
 }
 
 export function hasCompleteUsage(raw) {
@@ -967,10 +971,10 @@ export function priceBillItem(item = {}, { at = Date.now(), table = DEFAULT_PRIC
 
   if (billUnit === 'discount') {
     const rawAmt = item?.amount ?? item?.cost ?? item?.value;
-    const n = Number(rawAmt);
-    if (rawAmt === undefined || rawAmt === null || rawAmt === '' || !Number.isFinite(n)) {
+    if (!finiteNumeric(rawAmt)) {
       return unknownBillResult('discount', item, table, 'missing_discount_amount');
     }
+    const n = Number(rawAmt);
     return {
       bill_unit: 'discount',
       key: key || 'discount',
@@ -985,23 +989,21 @@ export function priceBillItem(item = {}, { at = Date.now(), table = DEFAULT_PRIC
   const unitMap = table?.unitPrices?.[billUnit] || {};
   const entry = key ? unitMap[key] : null;
   const rawPrice = item?.unitPrice ?? (typeof entry === 'number' ? entry : entry?.unitPrice);
-  const unitPrice = Number(rawPrice);
-  if (rawPrice === undefined || rawPrice === null || rawPrice === '' || !Number.isFinite(unitPrice) || unitPrice < 0) {
+  if (!metric(rawPrice)) {
     return unknownBillResult(billUnit, item, table, 'missing_unit_price');
   }
 
   let quantity = item?.quantity;
-  if (billUnit === 'cache_storage' && quantity === undefined && item?.tokens !== undefined && item?.hours !== undefined) {
-    const tok = Number(item.tokens);
-    const hrs = Number(item.hours);
-    if (Number.isFinite(tok) && tok >= 0 && Number.isFinite(hrs) && hrs >= 0) {
-      quantity = (tok / 1_000_000) * hrs;
-    }
+  if (billUnit === 'cache_storage' && quantity === undefined && metric(item?.tokens) && metric(item?.hours)) {
+    quantity = (Number(item.tokens) / 1_000_000) * Number(item.hours);
   }
-  const qty = Number(quantity);
-  if (quantity === undefined || quantity === null || quantity === '' || !Number.isFinite(qty) || qty < 0) {
+  if (!metric(quantity)) {
     return unknownBillResult(billUnit, item, table, 'missing_quantity');
   }
+  const unitPrice = Number(rawPrice);
+  const qty = Number(quantity);
+  const cost = unitPrice * qty;
+  if (!Number.isFinite(cost)) return unknownBillResult(billUnit, item, table, 'invalid_cost');
 
   return {
     bill_unit: billUnit,
@@ -1012,7 +1014,7 @@ export function priceBillItem(item = {}, { at = Date.now(), table = DEFAULT_PRIC
     source: (typeof entry === 'object' && entry?.source) || table?.source || 'official_page',
     unitPrice,
     quantity: qty,
-    cost: unitPrice * qty,
+    cost,
     dataSource: 'table',
     unknownPrice: false,
   };

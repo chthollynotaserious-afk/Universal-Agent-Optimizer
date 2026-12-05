@@ -207,6 +207,22 @@ test('cache-economics derives readMultiplier from real price table and rejects r
   assert.equal(unkEcon.netSavings, 'UNKNOWN');
 });
 
+test('priceBillItem preserves UNKNOWN for malformed non-token billing values', () => {
+  for (const value of [false, true, '   ', [], [2]]) {
+    assert.equal(priceBillItem({bill_unit:'search_call', unitPrice:value, quantity:1}).cost, 'UNKNOWN');
+    assert.equal(priceBillItem({bill_unit:'image', unitPrice:1, quantity:value}).cost, 'UNKNOWN');
+    assert.equal(priceBillItem({bill_unit:'discount', amount:value}).cost, 'UNKNOWN');
+  }
+  for (const [tokens, hours] of [[null, 2], [1000, ' '], [false, 2], [1000, [2]]]) {
+    assert.equal(priceBillItem({bill_unit:'cache_storage', unitPrice:1, tokens, hours}).cost, 'UNKNOWN');
+  }
+  assert.equal(priceBillItem({bill_unit:'image', unitPrice:Number.MAX_VALUE, quantity:2}).cost, 'UNKNOWN');
+  assert.equal(priceBillItem({bill_unit:'image', unitPrice:'2.5', quantity:' 2 '}).cost, 5);
+  assert.equal(priceBillItem({bill_unit:'image', unitPrice:0, quantity:2}).cost, 0);
+  assert.equal(priceBillItem({bill_unit:'image', unitPrice:2, quantity:'0'}).cost, 0);
+  assert.equal(priceBillItem({bill_unit:'discount', amount:'-2.5'}).cost, -2.5);
+});
+
 test('priceBillItem supports token, search_call, image, cache_storage, discount and returns UNKNOWN on missing price', () => {
   assert.deepEqual([...BILL_UNITS], ['token', 'search_call', 'image', 'cache_storage', 'discount']);
 
