@@ -800,7 +800,8 @@ async function runOne({ model, arm, cycle, upstreamUrl, authHeader, budget }) {
       lockedProvider: lockedProv || null,
       provider: providers.join(',') || 'unknown', providers, providerDrifted,
       gitRevStart, gitRevEnd, invalid,
-      cost: billUsd, bill_usd: billUsd, bill_cny: billCny,
+      cost: MOCK ? null : billUsd, bill_usd: MOCK ? null : billUsd, bill_cny: MOCK ? null : billCny,
+      ...(MOCK ? { billingEvidence:'synthetic', simulated_bill_usd:billUsd } : {}),
       noCacheCost: judge.pr ? noCacheCost : null,
       balance: { before: bal0, after: bal1, before_usd: cnyToUsd(bal0), after_usd: cnyToUsd(bal1), error: balErr },
       tokensIn, tokensOut, cached, fail, correctness, quotaCorrectness, traceReply, quotaReply, truncated, turns: log.length, log,
@@ -845,8 +846,11 @@ function estimateArmTokens(arm) {
   return { reqs, sumInTok, sumMissEst, sumHitEst };
 }
 
-// 统一美元口径: 所有金额一律 bill_usd 显示, 不再按 vendor 币种打印 (原始 CNY 只留在 JSON 的 bill_cny/balance.before|after 里)
+// Vendor billing and synthetic estimates use separate USD fields.
 const fmtMoney = (v) => (v == null ? 'null' : `$${v.toFixed(5)}`);
+const reportedUsd = row => MOCK ? row.simulated_bill_usd : row.bill_usd;
+const billingColumn = MOCK ? 'simulated_usd' : 'bill_usd';
+const billingDelta = MOCK ? 'simulated-billing' : 'reported-billing';
 
 function computePreflight() {
   let worstTotal = 0;
@@ -1080,7 +1084,7 @@ for (let cycle = 1; cycle <= MAX_RUNS; cycle++) {
     for (const arm of arms) {
       if (total >= CAP_TOTAL) { console.log('TOTAL CAP HIT', total.toFixed(4)); break outer; }
       const r = await runOne({ model, arm, cycle, upstreamUrl, authHeader, budget: CAP_PER_MODEL });
-      total += r.bill_usd ?? 0; // USD 口径聚合 (balance-delta 已在源头 ÷USD_CNY, 不再拿 CNY 原值相加)
+      total += reportedUsd(r) ?? 0; // USD 口径聚合 (balance-delta 已在源头 ÷USD_CNY, 不再拿 CNY 原值相加)
       totalCny += r.bill_cny ?? 0;
       const driftTag = r.providerDrifted ? ' [DRIFT!]' : '';
       if (r.invalid) {
@@ -1090,7 +1094,7 @@ for (let cycle = 1; cycle <= MAX_RUNS; cycle++) {
       results.push(r);
       appendOutput(JSON.stringify(r) + '\n');
       const balTxt = r.balance && Number.isFinite(r.balance.after_usd) ? ` bal$${r.balance.before_usd}->${r.balance.after_usd}` : '';
-      console.log(`[c${cycle}] ${model.padEnd(30)} ${arm.padEnd(9)} vend=${VENDOR.padEnd(9)} rev=${r.gitRevStart.slice(0, 7)} prov=${r.provider.padEnd(10)}${driftTag} bill_usd=${fmtMoney(r.bill_usd)}${balTxt} nocache=${r.noCacheCost == null ? r.priceSource : '$' + r.noCacheCost.toFixed(5)} in=${r.tokensIn} out=${r.tokensOut} cached=${r.cached} trace=${r.correctness} quota=${r.quotaCorrectness} trunc=${r.truncated ? 'Y' : 'n'}${r.fail_reason ? '/' + r.fail_reason : ''} total=$${total.toFixed(4)}`);
+      console.log(`[c${cycle}] ${model.padEnd(30)} ${arm.padEnd(9)} vend=${VENDOR.padEnd(9)} rev=${r.gitRevStart.slice(0, 7)} prov=${r.provider.padEnd(10)}${driftTag} ${billingColumn}=${fmtMoney(reportedUsd(r))}${balTxt} nocache=${r.noCacheCost == null ? r.priceSource : '$' + r.noCacheCost.toFixed(5)} in=${r.tokensIn} out=${r.tokensOut} cached=${r.cached} trace=${r.correctness} quota=${r.quotaCorrectness} trunc=${r.truncated ? 'Y' : 'n'}${r.fail_reason ? '/' + r.fail_reason : ''} total=$${total.toFixed(4)}`);
     }
   }
 }
@@ -1108,8 +1112,8 @@ const variance = (a, f) => {
   const m = mean(a, f);
   return a.reduce((s, x) => s + (f(x) - m) ** 2, 0) / (a.length - 1);
 };
-console.log(`\n=== summary (per model, non-truncated runs averaged; vendor=${VENDOR} billing=${BILL}) ===`);
-console.log('model'.padEnd(30) + 'arm        n  provider    bill_usd sd$      nocache$  in_tok  cached  trace quota   (USD@fx=' + FX_INPUT + ')');
+console.log(`\n=== summary (per model, non-truncated runs averaged; vendor=${VENDOR} billing=${BILL}${MOCK ? '; synthetic amounts, no vendor calls' : ''}) ===`);
+console.log('model'.padEnd(30) + 'arm        n  provider    ' + billingColumn + ' sd$      nocache$  in_tok  cached  trace quota   (USD@fx=' + FX_INPUT + ')');
 for (const [m, s] of Object.entries(sum)) {
   const allProvs = new Set();
   let anyDrift = false;
@@ -1118,12 +1122,12 @@ for (const [m, s] of Object.entries(sum)) {
     const armProvs = [...new Set(ok.flatMap(r => r.providers || [r.provider]))];
     for (const p of armProvs) allProvs.add(p);
     if (ok.some(r => r.providerDrifted)) anyDrift = true;
-    const sd = Math.sqrt(variance(ok, r => r.bill_usd));
+    const sd = Math.sqrt(variance(ok, reportedUsd));
     console.log(
       m.padEnd(30) + arm.padEnd(11) +
       String(ok.length).padEnd(3) +
       (armProvs.join(',') || 'n/a').padEnd(12) +
-      (Number.isFinite(mean(ok, r => r.bill_usd)) ? mean(ok, r => r.bill_usd).toFixed(5) : 'null').padEnd(9) +
+      (Number.isFinite(mean(ok, reportedUsd)) ? mean(ok, reportedUsd).toFixed(5) : 'null').padEnd(9) +
       sd.toFixed(5).padEnd(9) +
       (Number.isFinite(mean(ok, r => r.noCacheCost)) ? mean(ok, r => r.noCacheCost).toFixed(5) : 'null').padEnd(10) +
       String(mean(ok, r => r.tokensIn).toFixed(0)).padEnd(8) +
@@ -1137,17 +1141,17 @@ for (const [m, s] of Object.entries(sum)) {
   const ps = (s['pre-slim'] || []).filter(r => !r.truncated);
   if (b.length && t.length) {
     const hasNoCache = [...t, ...b].every(r => typeof r.noCacheCost === 'number');
-    const hasMoney = [...t, ...b].every(r => typeof r.bill_usd === 'number');
+    const hasMoney = [...t, ...b].every(r => typeof reportedUsd(r) === 'number');
     const nc = hasNoCache ? ((1 - mean(t, r => r.noCacheCost) / mean(b, r => r.noCacheCost)) * 100).toFixed(1) + '%' : 'n/a';
-    const rc = hasMoney ? ((1 - mean(t, r => r.bill_usd) / mean(b, r => r.bill_usd)) * 100).toFixed(1) + '%' : 'n/a';
-    console.log(`  -> ${m} [UAO vs base]: nocache delta ${nc}  real-billing delta ${rc}`);
+    const rc = hasMoney ? ((1 - mean(t, reportedUsd) / mean(b, reportedUsd)) * 100).toFixed(1) + '%' : 'n/a';
+    console.log(`  -> ${m} [UAO vs base]: nocache delta ${nc}  ${billingDelta} delta ${rc}`);
   }
   if (b.length && ps.length) {
     const hasNoCache = [...ps, ...b].every(r => typeof r.noCacheCost === 'number');
-    const hasMoney = [...ps, ...b].every(r => typeof r.bill_usd === 'number');
+    const hasMoney = [...ps, ...b].every(r => typeof reportedUsd(r) === 'number');
     const nc = hasNoCache ? ((1 - mean(ps, r => r.noCacheCost) / mean(b, r => r.noCacheCost)) * 100).toFixed(1) + '%' : 'n/a';
-    const rc = hasMoney ? ((1 - mean(ps, r => r.bill_usd) / mean(b, r => r.bill_usd)) * 100).toFixed(1) + '%' : 'n/a';
-    console.log(`  -> ${m} [pre-slim ceiling vs base]: nocache delta ${nc}  real-billing delta ${rc}`);
+    const rc = hasMoney ? ((1 - mean(ps, reportedUsd) / mean(b, reportedUsd)) * 100).toFixed(1) + '%' : 'n/a';
+    console.log(`  -> ${m} [pre-slim ceiling vs base]: nocache delta ${nc}  ${billingDelta} delta ${rc}`);
   }
   console.log(`  -> ${m} providers: [${[...allProvs].join(', ')}] consistent=${allProvs.size === 1 && !anyDrift ? 'YES' : 'NO (DRIFT!)'}`);
   const trunc = [...(s.baseline || []), ...(s.treatment || []), ...(s['pre-slim'] || [])].filter(r => r.truncated);
