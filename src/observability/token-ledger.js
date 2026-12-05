@@ -16,6 +16,12 @@ import {
   totalTokensOf,
 } from '../core/model-prices.js';
 
+function readAmount(value) {
+  if (typeof value !== 'number' && (typeof value !== 'string' || value.trim() === '')) return null;
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount >= 0 ? amount : null;
+}
+
 export class UniversalTokenLedger {
   constructor({ file = null, priceTable = DEFAULT_PRICE_TABLE, now = () => Date.now() } = {}) {
     this.file = file;
@@ -113,10 +119,11 @@ export class UniversalTokenLedger {
       const cur = e.currency || 'UNKNOWN';
       if (cur !== 'UNKNOWN') currencies.add(cur);
 
-      const entryApiCost = Number(e.cost?.total);
-      const entryTotalCost = Number(e.totalCost);
-      const unknownCost = cur === 'UNKNOWN' || e.cost?.total == null || !Number.isFinite(entryApiCost);
-      const entryOverhead = Number(e.overheadCost) || 0;
+      const entryApiCost = readAmount(e.cost?.total);
+      const entryOverhead = readAmount(e.overheadCost) ?? 0;
+      const unknownCost = cur === 'UNKNOWN' || entryApiCost === null;
+      // Legacy rows may omit the combined amount. Use the same total in both summaries.
+      const entryTotalCost = unknownCost ? null : (readAmount(e.totalCost) ?? entryApiCost + entryOverhead);
 
       const cRec = byCurrency.get(cur) || {
         currency: cur,
@@ -137,7 +144,7 @@ export class UniversalTokenLedger {
         knownCalls += 1;
         cRec.knownCalls += 1;
         cRec.knownApiCost += entryApiCost;
-        cRec.knownTotalCost += Number.isFinite(entryTotalCost) ? entryTotalCost : (entryApiCost + entryOverhead);
+        cRec.knownTotalCost += entryTotalCost;
       }
       byCurrency.set(cur, cRec);
 
