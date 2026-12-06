@@ -10,6 +10,11 @@
 
 import { DEFAULT_PRICE_TABLE, normalizeUsage, priceUsage, ratesAt, inputTokensOf } from './model-prices.js';
 
+const DEEPSEEK_FLASH_OFF = DEFAULT_PRICE_TABLE.models['deepseek-flash'].off;
+const DEEPSEEK_DEFAULT_READ_MULT = DEEPSEEK_FLASH_OFF.cacheMiss > 0
+  ? DEEPSEEK_FLASH_OFF.cacheHit / DEEPSEEK_FLASH_OFF.cacheMiss
+  : 0.02;
+
 export const PROVIDER_CACHE_PROFILES = Object.freeze({
   deepseek: Object.freeze({
     mechanism: 'prefix_auto',
@@ -17,7 +22,7 @@ export const PROVIDER_CACHE_PROFILES = Object.freeze({
     ttlSeconds: 300,
     minCacheableTokens: 64,
     writeMultiplier: 1.0,
-    readMultiplier: 0.25,
+    readMultiplier: DEEPSEEK_DEFAULT_READ_MULT,
     supportsCacheReadField: true,
   }),
   openai: Object.freeze({
@@ -58,9 +63,52 @@ export const PROVIDER_CACHE_PROFILES = Object.freeze({
   }),
 });
 
-export function getCacheProfile(provider = 'deepseek') {
+/**
+ * Compute cache read/write multipliers dynamically from the active price table.
+ */
+export function computeCacheRatios({
+  model,
+  provider = null,
+  at = Date.now(),
+  table = DEFAULT_PRICE_TABLE,
+} = {}) {
+  if (!model) {
+    return { readMultiplier: null, writeMultiplier: null, priceStatus: 'UNKNOWN' };
+  }
+  const rates = ratesAt(model, at, table, provider);
+  if (rates.priceStatus === 'UNKNOWN' || rates.cacheMiss == null) {
+    return { readMultiplier: null, writeMultiplier: null, priceStatus: 'UNKNOWN' };
+  }
+  if (rates.cacheMiss <= 0) {
+    return { readMultiplier: 0, writeMultiplier: 0, priceStatus: rates.priceStatus, rates };
+  }
+  return {
+    readMultiplier: rates.cacheHit / rates.cacheMiss,
+    writeMultiplier: (rates.cacheWrite ?? rates.cacheMiss) / rates.cacheMiss,
+    priceStatus: rates.priceStatus,
+    rates,
+  };
+}
+
+export function getCacheProfile(provider = 'deepseek', opts = {}) {
   const key = String(provider || 'deepseek').toLowerCase();
-  return PROVIDER_CACHE_PROFILES[key] || PROVIDER_CACHE_PROFILES.deepseek;
+  const base = PROVIDER_CACHE_PROFILES[key] || PROVIDER_CACHE_PROFILES.deepseek;
+  if (!opts || !opts.model) return base;
+  const ratios = computeCacheRatios({
+    model: opts.model,
+    provider: key,
+    at: opts.at ?? Date.now(),
+    table: opts.table ?? DEFAULT_PRICE_TABLE,
+  });
+  if (ratios.readMultiplier === null) {
+    return { ...base, priceStatus: 'UNKNOWN' };
+  }
+  return {
+    ...base,
+    readMultiplier: ratios.readMultiplier,
+    writeMultiplier: ratios.writeMultiplier,
+    priceStatus: ratios.priceStatus,
+  };
 }
 
 /**
@@ -164,15 +212,47 @@ export function evaluateOptimizationEconomics({
   table = DEFAULT_PRICE_TABLE,
   observed = false,
 } = {}) {
-  const basePriced = priceUsage(baselineUsage, { model, at, table });
-  const optPriced = priceUsage(optimizedUsage, { model, at, table });
-  const rates = ratesAt(model, at, table);
-  const profile = getCacheProfile(provider);
+  const basePriced = priceUsage(baselineUsage, { model, at, table, provider });
+  const optPriced = priceUsage(optimizedUsage, { model, at, table, provider });
+  const rates = ratesAt(model, at, table, provider);
+  const profile = getCacheProfile(provider, { model, at, table });
 
   const safeOverhead = Math.max(0, Number(overheadCost) || 0);
+  const baseInput = inputTokensOf(basePriced.buckets);
+  const optInput = inputTokensOf(optPriced.buckets);
+
+  const rebuildTokens = Math.max(0, Number(rebuildPenaltyTokens) || 0);
+  const currency = basePriced.currency === optPriced.currency ? basePriced.currency : 'UNKNOWN';
+  const needsTableCurrency = safeOverhead > 0 || rebuildTokens > 0;
+  const overheadUnpriceable = needsTableCurrency && currency !== rates.currency;
+  const rebuildUnpriceable = rebuildTokens > 0 && !(Number.isFinite(rates.cacheMiss) && Number.isFinite(rates.cacheHit));
+  if (currency === 'UNKNOWN' || overheadUnpriceable || rebuildUnpriceable
+      || basePriced.cost.total === 'UNKNOWN' || optPriced.cost.total === 'UNKNOWN') {
+    return {
+      dataSource: 'UNKNOWN',
+      model,
+      provider,
+      cacheMechanism: profile.mechanism,
+      currency,
+      symbol: table?.symbol || '',
+      price_version: rates.price_version,
+      baselineCost: 'UNKNOWN',
+      optimizedApiCost: 'UNKNOWN',
+      overheadCost: safeOverhead,
+      rebuildCost: 'UNKNOWN',
+      optimizedTotalCost: 'UNKNOWN',
+      netSavings: 'UNKNOWN',
+      savingsPct: 'UNKNOWN',
+      tokenDelta: baseInput - optInput,
+      shouldFallback: false,
+      baselineBuckets: normalizeUsage(baselineUsage),
+      optimizedBuckets: normalizeUsage(optimizedUsage),
+    };
+  }
+
   // If prefix cache was broken, invalidated tokens get re-billed at miss - hit delta on next step
   const missMinusHitRate = Math.max(0, rates.cacheMiss - rates.cacheHit) / 1_000_000;
-  const rebuildCost = Math.max(0, Number(rebuildPenaltyTokens) || 0) * missMinusHitRate;
+  const rebuildCost = rebuildTokens * missMinusHitRate;
 
   const baselineCost = basePriced.cost.total;
   const optimizedApiCost = optPriced.cost.total;
@@ -180,16 +260,14 @@ export function evaluateOptimizationEconomics({
   const netSavings = baselineCost - optimizedTotalCost;
   const savingsPct = baselineCost > 0 ? (netSavings / baselineCost) * 100 : 0;
 
-  const baseInput = inputTokensOf(basePriced.buckets);
-  const optInput = inputTokensOf(optPriced.buckets);
-
   return {
-    dataSource: observed ? 'observed' : 'estimated',
+    dataSource: observed && !basePriced.cost.estimated && !optPriced.cost.estimated ? 'observed' : 'estimated',
     model,
     provider,
     cacheMechanism: profile.mechanism,
-    currency: table.currency,
+    currency,
     symbol: table.symbol,
+    price_version: rates.price_version,
     baselineCost,
     optimizedApiCost,
     overheadCost: safeOverhead,
@@ -214,10 +292,21 @@ export function shouldRewritePrefix({
   expectedRemainingTurns = 1,
   compressionOverheadCost = 0,
   model = 'deepseek-chat',
+  provider = null,
   at = Date.now(),
   table = DEFAULT_PRICE_TABLE,
 } = {}) {
-  const rates = ratesAt(model, at, table);
+  const rates = ratesAt(model, at, table, provider);
+  if (rates.priceStatus === 'UNKNOWN' || rates.cacheMiss == null || rates.cacheHit == null) {
+    return {
+      worthwhile: false,
+      reason: 'unknown_price',
+      priceStatus: 'UNKNOWN',
+      grossSavings: 'UNKNOWN',
+      cacheRebuildPenalty: 'UNKNOWN',
+      netExpectedSavings: 'UNKNOWN',
+    };
+  }
   const turns = Math.max(1, Number(expectedRemainingTurns) || 1);
   // Saving tokens once avoids 1x cacheMiss + (turns - 1)x cacheHit
   const grossSavings = (Math.max(0, tokensSaved) / 1_000_000)

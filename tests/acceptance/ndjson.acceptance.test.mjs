@@ -90,6 +90,27 @@ test('C5 --plan --dry-run with no --output lands on empirical/results/dry-run.js
     if (had) fs.writeFileSync(dryDefault, backup); else fs.rmSync(dryDefault, { force: true });
   }
 });
+test('local A/B mock keeps synthetic amounts out of billed fields', () => {
+  const output = path.join(tmp, 'mock-ab.jsonl');
+  const result = spawnSync(process.execPath, [HARNESS, '--mock', '--cycles', '1', '--arms', 'baseline,treatment',
+    '--models', 'deepseek/deepseek-chat', '--output', output], {cwd:REPO, encoding:'utf8', timeout:15000});
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /synthetic amounts, no vendor calls/);
+  assert.match(result.stdout, /simulated-billing delta/);
+  assert.doesNotMatch(result.stdout, /real-billing delta/);
+  const rows = fs.readFileSync(output, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(rows.map(row => row.arm), ['baseline', 'treatment']);
+  for (const row of rows) {
+    assert.equal(row.billingEvidence, 'synthetic');
+    assert.equal(row.bill_usd, null);
+    assert.equal(row.bill_cny, null);
+    assert.equal(row.cost, null);
+    assert.ok(Number.isFinite(row.simulated_bill_usd));
+    assert.equal(row.correctness, true);
+    assert.equal(row.truncated, false);
+  }
+});
+
 test('cleanup', () => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });

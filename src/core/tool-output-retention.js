@@ -12,6 +12,123 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { compactJsonText, DEFAULT_STRIP_KEYS, DEFAULT_PRIORITY_KEYS } from './compact-json.js';
 
+export const FRESHNESS_CLASSES = Object.freeze([
+  'immutable',
+  'validatable',
+  'volatile',
+  'side_effect',
+]);
+
+/**
+ * Pure advisory reuse check for retained tool outputs (fail-closed, default off).
+ * Never mutates entry or triggers execution; returns an advisory verdict only.
+ */
+export function canReuse(entry, currentValidator = null, principal = null, { now = Date.now() } = {}) {
+  const deny = (reason, classification = 'not_reusable') => ({
+    reusable: false,
+    advisoryOnly: true,
+    classification,
+    reason,
+  });
+
+  if (!entry || typeof entry !== 'object') return deny('missing_entry');
+  const freshness = entry.freshness_class || entry.freshnessClass || null;
+  if (freshness === 'side_effect') return deny('side_effect_forbidden');
+  if (!FRESHNESS_CLASSES.includes(freshness)) return deny('unknown_freshness');
+
+  const versionKey = entry.version_key || entry.versionKey || null;
+  const scope = entry.scope && typeof entry.scope === 'object' ? entry.scope : null;
+  const validUntil = entry.valid_until ?? entry.validUntil ?? null;
+
+  if (
+    !versionKey
+    || !scope?.principalId
+    || !scope?.workspaceId
+    || !scope?.permissionScope
+    || !scope?.toolName
+    || !scope?.resource
+    || !principal?.principalId
+    || !principal?.workspaceId
+    || !principal?.permissionScope
+    || !currentValidator
+    || typeof currentValidator !== 'object'
+    || !currentValidator.toolName
+    || !currentValidator.resource
+  ) {
+    return deny('missing_required_context_or_validator');
+  }
+
+  if (principal.permissionRevoked === true || currentValidator.permissionRevoked === true
+      || currentValidator.permissionGranted !== true) {
+    return deny('permission_revoked_or_mismatch');
+  }
+  if (String(principal.principalId) !== String(scope.principalId)) {
+    return deny('cross_principal_forbidden');
+  }
+  if (String(principal.workspaceId) !== String(scope.workspaceId)) {
+    return deny('cross_workspace_forbidden');
+  }
+  if (String(principal.permissionScope) !== String(scope.permissionScope)) {
+    return deny('permission_revoked_or_mismatch');
+  }
+  if (scope.toolName !== currentValidator.toolName) {
+    return deny('tool_mismatch');
+  }
+  if (scope.resource !== currentValidator.resource) {
+    return deny('resource_mismatch');
+  }
+
+  if (freshness === 'volatile') {
+    if (validUntil == null || !Number.isFinite(Number(validUntil)) || Number(now) > Number(validUntil)) {
+      return deny('ttl_expired');
+    }
+  } else if (validUntil != null && Number.isFinite(Number(validUntil)) && Number(now) > Number(validUntil)) {
+    return deny('ttl_expired');
+  }
+
+  const validatorKey = currentValidator.version_key || currentValidator.versionKey || null;
+  const validatorSha = currentValidator.contentSha256 || currentValidator.sha256 || null;
+  if (typeof versionKey !== 'string' || !/^(commit|blob|sha256|revision|etag|mtime\+size):.+$/.test(versionKey)) {
+    return deny('unknown_version');
+  }
+  if (!validatorKey && !validatorSha) {
+    return deny('missing_required_context_or_validator');
+  }
+
+  // mtime+size alone never proves content is unchanged (e.g. cp -p / git checkout)
+  if (String(versionKey).startsWith('mtime+size:')) {
+    if (validatorKey && String(validatorKey) !== String(versionKey)) {
+      return deny('version_mismatch');
+    }
+    if (!validatorSha) {
+      return deny('mtime_size_not_content_proof', 'possibly_unchanged');
+    }
+    if (!entry.sha256 || String(validatorSha) !== String(entry.sha256)) {
+      return deny('content_changed_same_mtime_size');
+    }
+    return {
+      reusable: true,
+      advisoryOnly: true,
+      classification: 'verified_unchanged',
+      reason: 'verified_unchanged',
+    };
+  }
+
+  if (!validatorKey || String(validatorKey) !== String(versionKey)) {
+    return deny('version_mismatch');
+  }
+  if (validatorSha && entry.sha256 && String(validatorSha) !== String(entry.sha256)) {
+    return deny('content_hash_mismatch');
+  }
+
+  return {
+    reusable: true,
+    advisoryOnly: true,
+    classification: 'verified_unchanged',
+    reason: 'verified_unchanged',
+  };
+}
+
 export class ToolResultRetentionStore {
   constructor({
     dir = null,
@@ -52,7 +169,18 @@ export class ToolResultRetentionStore {
     return r;
   }
 
-  retain({ toolName = 'tool', rawOutput, now = Date.now() }) {
+  retain({
+    toolName = 'tool',
+    rawOutput,
+    now = Date.now(),
+    version_key = null,
+    versionKey = null,
+    freshness_class = null,
+    freshnessClass = null,
+    scope = null,
+    valid_until = null,
+    validUntil = null,
+  }) {
     const text = typeof rawOutput === 'string' ? rawOutput : JSON.stringify(rawOutput ?? '', null, 2);
     if (text.length <= this.maxInlineChars) {
       return {
@@ -67,6 +195,9 @@ export class ToolResultRetentionStore {
     const refId = `tr_${sha256.slice(0, 12)}`;
     const lines = text.split(/\r?\n/);
 
+    const resolvedVersionKey = version_key ?? versionKey ?? null;
+    const resolvedFreshness = freshness_class ?? freshnessClass ?? null;
+    const resolvedValidUntil = valid_until ?? validUntil ?? null;
     const record = {
       refId,
       toolName,
@@ -74,6 +205,10 @@ export class ToolResultRetentionStore {
       originalChars: text.length,
       lineCount: lines.length,
       createdAt: now,
+      ...(resolvedVersionKey ? { version_key: resolvedVersionKey } : {}),
+      ...(resolvedFreshness ? { freshness_class: resolvedFreshness } : {}),
+      ...(scope && typeof scope === 'object' ? { scope: { ...scope } } : {}),
+      ...(resolvedValidUntil != null ? { valid_until: resolvedValidUntil } : {}),
       text,
     };
 

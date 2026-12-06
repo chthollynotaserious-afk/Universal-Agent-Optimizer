@@ -29,6 +29,7 @@ import {
   DEFAULT_PRICE_TABLE,
   ZERO_BUCKETS,
   addBuckets,
+  hasCompleteUsage,
   inputTokensOf,
   isPeakAt,
   normalizeUsage,
@@ -36,6 +37,18 @@ import {
   ratesAt,
   totalTokensOf
 } from './model-prices.js';
+
+function addCost(a, b) {
+  return typeof a === 'number' && typeof b === 'number' ? a + b : 'UNKNOWN';
+}
+
+function putTierCost(tiers, tier, cost) {
+  if (Object.hasOwn(tiers, tier)) tiers[tier] = addCost(tiers[tier], cost);
+}
+
+function differenceCost(total, part) {
+  return typeof total === 'number' && typeof part === 'number' ? Math.max(0, total - part) : 'UNKNOWN';
+}
 
 /** 采样键：同一回合同一步骤同一次重试只保留一条（后到覆盖先到）。 */
 function sampleKeyOf(sessionId, turn, step, retry) {
@@ -160,10 +173,10 @@ export function createTokenLedger({
         sessionId: sid,
         key: record.key,
         buckets,
-        cost: Number(record.cost) || 0,
+        cost: Number.isFinite(record.cost) ? record.cost : 'UNKNOWN',
         byTier: {
-          peak: Number(record.peak) || 0,
-          off: Number(record.off) || 0
+          peak: Number.isFinite(record.peak) ? record.peak : 'UNKNOWN',
+          off: Number.isFinite(record.off) ? record.off : 'UNKNOWN'
         },
         estimated: record.estimated === true,
         dropped: Number(record.dropped) || 0,
@@ -183,6 +196,7 @@ export function createTokenLedger({
         t,
         model: record.model,
         provider: record.provider,
+        usageIncomplete: record.usageIncomplete === true,
         buckets
       });
       if (t > (sessionSeen.get(sid) ?? 0)) sessionSeen.set(sid, t);
@@ -210,6 +224,7 @@ export function createTokenLedger({
         retry,
         model: record.model,
         provider: record.provider,
+        usageIncomplete: record.usageIncomplete === true,
         buckets
       });
       const axis = retryAxis.get(sid);
@@ -275,14 +290,16 @@ export function createTokenLedger({
     for (const base of baselines.values()) {
       out.push({
         k: 'base', t: base.t, sid: base.sessionId, key: base.key, seq: base.seq,
-        model: base.model, provider: base.provider, b: base.buckets
+        model: base.model, provider: base.provider, b: base.buckets,
+        ...(base.usageIncomplete && { usageIncomplete: true })
       });
     }
     for (const s of samples.values()) {
       out.push({
         k: 'turn', t: s.t, sid: s.sessionId, key: s.key, seq: s.seq,
         turn: s.turn, step: s.step, retry: s.retry,
-        model: s.model, provider: s.provider, b: s.buckets
+        model: s.model, provider: s.provider, b: s.buckets,
+        ...(s.usageIncomplete && { usageIncomplete: true })
       });
     }
     for (const e of evicted.values()) {
@@ -342,9 +359,9 @@ export function createTokenLedger({
       if (Number.isFinite(sampleSeq) && sampleSeq >= 0) {
         acc.maxSeq = Math.max(Number(acc.maxSeq) >= 0 ? Number(acc.maxSeq) : -1, sampleSeq);
       }
-      const p = priceUsage(sample.buckets, { model: sample.model, at: sample.t || now(), table: priceTable });
-      acc.cost += p.cost.total;
-      acc.byTier[p.rates.tier] += p.cost.total;
+      const p = priceSample(sample);
+      acc.cost = addCost(acc.cost, p.cost.total);
+      putTierCost(acc.byTier, p.rates.tier, p.cost.total);
       acc.estimated ||= p.rates.estimated;
       acc.dropped += 1;
       if (sample.key) acc.key = sample.key;
@@ -420,6 +437,7 @@ export function createTokenLedger({
     const axis = retryAxis.get(sessionId);
     const retry = axis && axis.turn === turn && axis.step === step ? axis.retry : 0;
     const buckets = normalizeUsage(raw);
+    const usageIncomplete = !hasCompleteUsage(raw);
     if (totalTokensOf(buckets) === 0) return false;
 
     const key = keyOf(sessionId);
@@ -432,11 +450,12 @@ export function createTokenLedger({
       turn, step, retry,
       model: eventModel ?? prev?.model,
       provider: eventProvider ?? prev?.provider,
-      b: buckets
+      b: buckets,
+      ...(usageIncomplete && { usageIncomplete: true })
     };
     samples.set(sk, {
       sessionId, key, seq, t, turn, step, retry,
-      model: record.model, provider: record.provider, buckets
+      model: record.model, provider: record.provider, buckets, usageIncomplete
     });
     if (t > (sessionSeen.get(sessionId) ?? 0)) sessionSeen.set(sessionId, t);
     lastIngestAt = now();
@@ -457,6 +476,7 @@ export function createTokenLedger({
     const seq = Number.isFinite(Number(projection.asOfSeq)) ? Number(projection.asOfSeq) : -1;
     const t = Number.isFinite(Number(at)) ? Number(at) : now();
     const buckets = normalizeUsage(tokenUsage);
+    const usageIncomplete = !hasCompleteUsage(tokenUsage);
     const prev = baselines.get(sessionId);
     if (prev && prev.seq > seq) return false;
     const key = keyOf(sessionId);
@@ -464,8 +484,9 @@ export function createTokenLedger({
       && prev.buckets.cacheMiss === buckets.cacheMiss
       && prev.buckets.cacheHit === buckets.cacheHit
       && prev.buckets.cacheWrite === buckets.cacheWrite
+      && prev.usageIncomplete === usageIncomplete
       && prev.buckets.output === buckets.output;
-    baselines.set(sessionId, { sessionId, key, seq, t, model, provider, buckets });
+    baselines.set(sessionId, { sessionId, key, seq, t, model, provider, buckets, usageIncomplete });
     if (t > (sessionSeen.get(sessionId) ?? 0)) sessionSeen.set(sessionId, t);
     // 内容与 seq 都没变的重复基线（重连重发）不再落盘：否则每重连一次就多一行，
     // 而 follow 集合只会增长，日志会被无意义地推大。
@@ -473,7 +494,8 @@ export function createTokenLedger({
     lastIngestAt = now();
     appendLine({
       k: 'base', t, sid: sessionId, key, seq,
-      model, provider, b: buckets
+      model, provider, b: buckets,
+      ...(usageIncomplete && { usageIncomplete: true })
     });
     // 基线也要参与压缩判断：重连风暴会在每个会话上各追加一行基线，
     // 只靠 ingestEvent 触发压缩的话，这些行可能永远等不到一次压缩。
@@ -507,6 +529,14 @@ export function createTokenLedger({
    * 基线单独计价（它没有逐时明细，只能整体按快照时刻的峰谷算），并只把
    * `seq > 基线 seq` 的采样算进「权威累计」，避免和基线重复计费。
    */
+  function priceSample(sample, at = now()) {
+    const result = priceUsage(sample.usageIncomplete ? null : sample.buckets, {
+      model: sample.model, provider: sample.provider, at: sample.t || at, table: priceTable,
+    });
+    if (result.currency !== priceTable.currency) result.cost.total = 'UNKNOWN';
+    return result;
+  }
+
   function buildIndex() {
     const index = new Map();
     for (const s of samples.values()) {
@@ -526,14 +556,14 @@ export function createTokenLedger({
       }
       const base = baselines.get(s.sessionId);
       const isLive = !base || s.seq > base.seq;
-      const p = priceUsage(s.buckets, { model: s.model, at: s.t || now(), table: priceTable });
+      const p = priceSample(s);
       entry.estimated ||= p.rates.estimated;
-      entry.allCost += p.cost.total;
-      entry.allByTier[p.rates.tier] += p.cost.total;
+      entry.allCost = addCost(entry.allCost, p.cost.total);
+      putTierCost(entry.allByTier, p.rates.tier, p.cost.total);
       if (isLive) {
         entry.liveBuckets = addBuckets(entry.liveBuckets, s.buckets);
-        entry.liveCost += p.cost.total;
-        entry.liveByTier[p.rates.tier] += p.cost.total;
+        entry.liveCost = addCost(entry.liveCost, p.cost.total);
+        putTierCost(entry.liveByTier, p.rates.tier, p.cost.total);
       }
       let row = entry.turns.get(s.turn);
       if (!row) {
@@ -560,7 +590,7 @@ export function createTokenLedger({
       if (s.t > row.endedAt) row.endedAt = s.t;
       if (s.model) { row.model = s.model; entry.models.add(s.model); }
       if (s.provider) row.provider = s.provider;
-      row.cost += p.cost.total;
+      row.cost = addCost(row.cost, p.cost.total);
       row.tier = row.tier === null || row.tier === p.rates.tier ? p.rates.tier : 'mixed';
     }
     return index;
@@ -595,17 +625,17 @@ export function createTokenLedger({
       const total = addBuckets(cumulative, liveBuckets);
       view.buckets = addBuckets(view.buckets, total);
 
-      let cost = (entry?.liveCost ?? 0) + (gone?.cost ?? 0);
-      view.byTier.peak += (entry?.liveByTier.peak ?? 0) + (gone?.byTier.peak ?? 0);
-      view.byTier.off += (entry?.liveByTier.off ?? 0) + (gone?.byTier.off ?? 0);
+      let cost = addCost(entry?.liveCost ?? 0, gone?.cost ?? 0);
+      putTierCost(view.byTier, 'peak', addCost(entry?.liveByTier.peak ?? 0, gone?.byTier.peak ?? 0));
+      putTierCost(view.byTier, 'off', addCost(entry?.liveByTier.off ?? 0, gone?.byTier.off ?? 0));
       view.estimated ||= (entry?.estimated ?? false) || (gone?.estimated ?? false);
       if (base) {
-        const p = priceUsage(base.buckets, { model: base.model, at: base.t || now(), table: priceTable });
-        cost += p.cost.total;
-        view.byTier[p.rates.tier] += p.cost.total;
+        const p = priceSample(base);
+        cost = addCost(cost, p.cost.total);
+        putTierCost(view.byTier, p.rates.tier, p.cost.total);
         view.estimated ||= p.rates.estimated;
       }
-      view.cost += cost;
+      view.cost = addCost(view.cost, cost);
       if (entry) {
         for (const model of entry.models) models.add(model);
         for (const row of entry.turns.values()) {
@@ -617,8 +647,8 @@ export function createTokenLedger({
       }
       // 能拆到具体某一轮的花费 = 所有采样的花费之和；差额是只剩累计值的历史。
       const attributed = entry?.allCost ?? 0;
-      view.attributedCost += attributed;
-      view.unattributedCost += Math.max(0, cost - attributed);
+      view.attributedCost = addCost(view.attributedCost, attributed);
+      view.unattributedCost = addCost(view.unattributedCost, differenceCost(cost, attributed));
     }
     view.models = [...models];
     for (const sid of sessionIds) {
@@ -694,8 +724,8 @@ export function createTokenLedger({
       // excluded from the daily budget view when the caller requests it.
       if (category === 'excluded') continue;
       const bucket = category === 'qq' ? out.qq : out.other;
-      const p = priceUsage(s.buckets, { model: s.model, at: s.t || now(), table: priceTable });
-      bucket.cost += p.cost.total;
+      const p = priceSample(s);
+      bucket.cost = addCost(bucket.cost, p.cost.total);
       bucket.tokens += totalTokensOf(s.buckets);
       // 日聚合按输入 token 加总，不对每轮命中率求算术平均（设计 §5）。
       bucket.input += inputTokensOf(s.buckets);
@@ -703,7 +733,7 @@ export function createTokenLedger({
       out.samples += 1;
     }
     out.total = {
-      cost: out.qq.cost + out.other.cost,
+      cost: addCost(out.qq.cost, out.other.cost),
       tokens: out.qq.tokens + out.other.tokens,
       input: out.qq.input + out.other.input,
       cacheHit: out.qq.cacheHit + out.other.cacheHit
@@ -739,9 +769,9 @@ export function createTokenLedger({
     };
     for (const c of conversations) {
       totals.buckets = addBuckets(totals.buckets, c.buckets);
-      totals.cost += c.cost;
-      totals.attributedCost += c.attributedCost;
-      totals.unattributedCost += c.unattributedCost;
+      totals.cost = addCost(totals.cost, c.cost);
+      totals.attributedCost = addCost(totals.attributedCost, c.attributedCost);
+      totals.unattributedCost = addCost(totals.unattributedCost, c.unattributedCost);
       totals.byTier.peak += c.byTier.peak;
       totals.byTier.off += c.byTier.off;
       totals.turns += c.turns;
@@ -773,8 +803,8 @@ export function createTokenLedger({
         totalTokens: totalTok,
         inputTokens: inputTok,
         cacheHitRate: inputTok > 0 ? totals.buckets.cacheHit / inputTok : 0,
-        avgCostPerTurn: totals.turns > 0 ? totals.cost / totals.turns : 0,
-        avgCostPerStep: totals.steps > 0 ? totals.cost / totals.steps : 0
+        avgCostPerTurn: totals.cost === 'UNKNOWN' ? 'UNKNOWN' : (totals.turns > 0 ? totals.cost / totals.turns : 0),
+        avgCostPerStep: totals.cost === 'UNKNOWN' ? 'UNKNOWN' : (totals.steps > 0 ? totals.cost / totals.steps : 0)
       },
       conversations: conversations.slice(0, Math.max(1, Math.min(500, Number(limit) || 200)))
     };
@@ -858,27 +888,27 @@ export function createTokenLedger({
     let ledgerBuckets = { ...ZERO_BUCKETS };
     for (const e of evicted.values()) {
       if (evictionCovered(e)) continue; // 已被投影基线覆盖：再加一次就是重复计费
-      ledgerCost += Number(e.cost) || 0;
+      ledgerCost = addCost(ledgerCost, e.cost);
       ledgerBuckets = addBuckets(ledgerBuckets, e.buckets);
     }
     for (const base of baselines.values()) {
       // 与 sessionView() 同口径：基线没有逐时明细，按快照时刻（缺失时取当前）整体计价。
-      ledgerCost += priceUsage(base.buckets, { model: base.model, at: base.t || now(), table: priceTable }).cost.total;
+      ledgerCost = addCost(ledgerCost, priceSample(base).cost.total);
       ledgerBuckets = addBuckets(ledgerBuckets, base.buckets);
     }
     for (const s of samples.values()) {
       // 这条采样的计价只算一次：窗口内的桶与窗口外的"总额"共用同一个 p。
-      const p = priceUsage(s.buckets, { model: s.model, at: s.t || endAt, table: priceTable });
+      const p = priceSample(s, endAt);
       const tokens = totalTokensOf(s.buckets);
       const base = baselines.get(s.sessionId);
       if (!base || s.seq > base.seq) {
-        ledgerCost += p.cost.total;
+        ledgerCost = addCost(ledgerCost, p.cost.total);
         ledgerBuckets = addBuckets(ledgerBuckets, s.buckets);
       }
       if (s.t < start || s.t >= end) continue;
       const idx = Math.min(count - 1, Math.max(0, Math.floor((s.t - start) / bucketMs)));
       const row = rows[idx];
-      row.cost += p.cost.total;
+      row.cost = addCost(row.cost, p.cost.total);
       row.tokens += tokens;
       row.cacheMiss += s.buckets.cacheMiss;
       row.cacheHit += s.buckets.cacheHit;
@@ -897,7 +927,7 @@ export function createTokenLedger({
         turnSeen.add(turnId);
         totals.turns += 1;
       }
-      totals.cost += p.cost.total;
+      totals.cost = addCost(totals.cost, p.cost.total);
       totals.tokens += tokens;
       totals.steps += 1;
       estimated ||= p.rates.estimated;
@@ -911,7 +941,7 @@ export function createTokenLedger({
 
     let busiest = null;
     for (const row of rows) {
-      if (row.cost <= 0) continue;
+      if (row.cost === 'UNKNOWN' || row.cost <= 0) continue;
       if (!busiest || row.cost > busiest.cost) busiest = row;
     }
     // 时间轴之外的那部分（更早的回合 / 投影基线覆盖的历史）。
@@ -935,7 +965,7 @@ export function createTokenLedger({
       estimated,
       countedSamples,
       // 时间轴之外的部分：图上画不出来，控制台会单独说明，避免"图上加起来 ≠ 总花费"引起误会。
-      offChartCost: Math.max(0, ledgerCost - totals.cost),
+      offChartCost: differenceCost(ledgerCost, totals.cost),
       offChartTokens: Math.max(0, ledgerTokens - totals.tokens)
     };
   }
@@ -946,7 +976,7 @@ export function createTokenLedger({
     const all = [...samples.values()].sort((a, b) => b.t - a.t);
     const out = [];
     for (const s of all.slice(0, n)) {
-      const p = priceUsage(s.buckets, { model: s.model, at: s.t || now(), table: priceTable });
+      const p = priceSample(s);
       out.push({
         time: s.t,
         key: keyOf(s.sessionId) ?? s.key ?? null,
