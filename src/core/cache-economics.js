@@ -160,13 +160,15 @@ export function evaluateOptimizationEconomics({
   rebuildPenaltyTokens = 0,
   model = 'deepseek-chat',
   provider = 'deepseek',
+  upstreamProvider = null,
   at = Date.now(),
   table = DEFAULT_PRICE_TABLE,
   observed = false,
 } = {}) {
-  const basePriced = priceUsage(baselineUsage, { model, at, table });
-  const optPriced = priceUsage(optimizedUsage, { model, at, table });
-  const rates = ratesAt(model, at, table);
+  const pricingContext = { model, at, table, provider: upstreamProvider || provider };
+  const basePriced = priceUsage(baselineUsage, pricingContext);
+  const optPriced = priceUsage(optimizedUsage, pricingContext);
+  const { rates } = optPriced;
   const profile = getCacheProfile(provider);
 
   const safeOverhead = Math.max(0, Number(overheadCost) || 0);

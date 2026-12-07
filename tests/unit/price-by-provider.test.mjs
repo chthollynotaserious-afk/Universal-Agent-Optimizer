@@ -139,6 +139,30 @@ test('adapter passes response.provider through; afterResponse observes it', () =
   await adapter.recordResponse({ conversationKey: 'k', sessionId: 's' }, { model: MODEL, provider: 'Wafer', usage: { prompt_tokens: 10, completion_tokens: 5 } });
   assert.equal(resolveModelProfile(MODEL, { env: noEnv }).name, 'output-first');
 }));
+
+test('each response uses its own provider for ledger and cost comparison, with missing routes estimated', () => withTable(providersTable, async () => {
+  const opt = new UniversalAgentOptimizer();
+  const ctx = { model: MODEL, provider: 'wafer', conversationKey: 'priced' };
+  const usage = { prompt_tokens: 1_000_000, prompt_cache_hit_tokens: 1_000_000, completion_tokens: 0 };
+  const baselineUsage = { prompt_tokens: 1_000_000 };
+  // Prior response/provider observations cannot replace the current identity.
+  observeProvider(MODEL, 'wafer');
+  const exact = await opt.afterResponse(ctx, { usage, baselineUsage, upstreamProvider: 'Baidu' });
+  assert.equal(exact.provider, 'wafer');
+  assert.equal(exact.upstreamProvider, 'Baidu');
+  assert.equal(exact.estimatedPrice, false);
+  assert.ok(Math.abs(exact.cost.total - 0.003) < 1e-9);
+  assert.equal(opt.costTracker.records[0].optimizedApiCost, exact.cost.total);
+  assert.ok(Math.abs(opt.costTracker.records[0].baselineCost - 0.15) < 1e-9);
+  const configured = await opt.afterResponse(ctx, { usage });
+  assert.ok(Math.abs(configured.cost.total - 0.018) < 1e-9);
+  const unknown = await opt.afterResponse({ ...ctx, provider: 'unknown-node' }, { usage });
+  assert.equal(unknown.estimatedPrice, true);
+  const free = await opt.afterResponse(ctx, { usage: { ...usage, total_cost: 0 }, baselineUsage });
+  assert.equal(free.cost.costSource, 'upstream');
+  assert.equal(free.cost.total, 0);
+  assert.equal(opt.costTracker.records.at(-1).optimizedApiCost, 0);
+}));
 // ---- streaming provider passthrough ----
 const sseChunks = (provider) => [
   `data: ${JSON.stringify({ id: '1', model: MODEL, choices: [{ delta: { content: 'Hi' } }] })}\n\n`,

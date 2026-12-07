@@ -313,23 +313,28 @@ export class UniversalAgentOptimizer {
       );
     }
 
+    const model = ctx.model || 'deepseek-chat';
+    const reportedProvider = response.upstreamProvider ?? response.provider;
+    const upstreamProvider = typeof reportedProvider === 'string' ? reportedProvider.trim() : null;
+    const observed = response.observed ?? Boolean(response.usage);
     const entry = this.ledger.record({
       agentId: ctx.agentId || 'default',
       sessionId: prepared?.sessionId || this.globalState.sessions[key] || ctx.sessionId || 'default',
       conversationKey: key,
-      provider: ctx.provider || 'deepseek',
-      model: ctx.model || 'deepseek-chat',
+      provider: ctx.provider,
+      upstreamProvider,
+      model,
       turn: st.sessionTurns,
       step: ctx.step || 1,
       usage: response.usage || {},
-      observed: response.observed !== false,
+      observed,
       overheadCost: response.overheadCost || 0,
       ts: now,
     });
 
     // (model, provider) pricing: remember which upstream node answered so the NEXT request is classified on its real price
     // (OpenRouter returns it as top-level provider; Anthropic has none -> skipped).
-    observeProvider(ctx.model || 'deepseek-chat', response.upstreamProvider ?? response.provider);
+    observeProvider(model, upstreamProvider);
 
     st.lastInputTokens = entry.buckets.cacheMiss + entry.buckets.cacheHit + entry.buckets.cacheWrite;
     st.observedCacheHitTokens += entry.buckets.cacheHit || 0;
@@ -340,10 +345,11 @@ export class UniversalAgentOptimizer {
         sessionId: entry.sessionId,
         model: entry.model,
         provider: entry.provider,
+        upstreamProvider: entry.upstreamProvider,
         baselineUsage: response.baselineUsage,
-        optimizedUsage: entry.buckets,
+        optimizedUsage: response.usage,
         overheadCost: response.overheadCost || 0,
-        observed: response.observed !== false,
+        observed,
         at: now,
       });
     }

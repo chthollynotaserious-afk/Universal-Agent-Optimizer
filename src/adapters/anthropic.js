@@ -18,7 +18,7 @@ export class AnthropicAdapter extends BaseAgentAdapter {
       agentId: meta.agentId || 'anthropic-agent',
       sessionId: meta.sessionId || 'default',
       conversationKey: meta.conversationKey || meta.sessionId || 'default',
-      provider: 'anthropic',
+      provider: meta.provider || 'anthropic',
       model: payload.model || meta.model || 'claude-sonnet-4',
       scene: meta.scene || 'default',
       staticText: meta.staticText || sysText,
@@ -52,19 +52,21 @@ export class AnthropicAdapter extends BaseAgentAdapter {
   }
 
   async recordResponse(meta = {}, response = {}, prepared = null) {
+    const usage = response.usage ?? response.message?.usage;
     return await this.afterResponse(
       {
         agentId: meta.agentId || 'anthropic-agent',
         sessionId: meta.sessionId || prepared?.sessionId,
         conversationKey: meta.conversationKey || meta.sessionId,
-        provider: 'anthropic',
+        provider: meta.provider || 'anthropic',
         model: response.model || meta.model || 'claude-sonnet-4',
         messages: prepared?.messages,
       },
       {
-        usage: response.usage || {},
-        observed: Boolean(response.usage),
+        usage: usage || {},
+        observed: Boolean(usage),
         baselineUsage: meta.baselineUsage,
+        upstreamProvider: response.provider,
       },
       prepared
     );

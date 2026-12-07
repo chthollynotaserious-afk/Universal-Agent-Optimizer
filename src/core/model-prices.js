@@ -40,6 +40,7 @@ export const DEFAULT_PRICE_TABLE = {
     'deepseek-flash': {
       label: 'DeepSeek Flash (CNY-compat alias)',
       provider: 'deepseek',
+      estimated: true,
       off: per1M(1.0 / USD_TO_CNY_APPROX, 0.25 / USD_TO_CNY_APPROX, 4.0 / USD_TO_CNY_APPROX),
       peak: per1M(2.0 / USD_TO_CNY_APPROX, 0.5 / USD_TO_CNY_APPROX, 8.0 / USD_TO_CNY_APPROX),
     },
@@ -154,8 +155,11 @@ export function normalizeUsage(raw) {
     };
   }
 
-  // Anthropic format: input_tokens excludes cache_read and cache_creation
-  if (Object.hasOwn(raw, 'input_tokens') || Object.hasOwn(raw, 'cache_read_input_tokens')) {
+  // Anthropic Messages can also include an OpenAI-shaped alias for its cache reads.
+  const messagesUsage = raw.cache_read_input_tokens != null || raw.cache_creation_input_tokens != null;
+  const responsesDetails = messagesUsage ? null : (raw.input_tokens_details
+    ?? (raw.input_tokens != null ? raw.prompt_tokens_details ?? (raw.cached_tokens != null ? raw : null) : null));
+  if (responsesDetails == null && (Object.hasOwn(raw, 'input_tokens') || messagesUsage)) {
     return {
       cacheMiss: nonNegInt(raw.input_tokens),
       cacheHit: nonNegInt(raw.cache_read_input_tokens),
@@ -178,31 +182,42 @@ export function normalizeUsage(raw) {
     };
   }
 
-  // OpenAI / DeepSeek / LiteLLM format
+  // Chat Completions and Responses both count cache reads and writes in total input.
   if (
-    Object.hasOwn(raw, 'prompt_tokens')
+    responsesDetails != null
+    || Object.hasOwn(raw, 'prompt_tokens')
     || Object.hasOwn(raw, 'completion_tokens')
     || Object.hasOwn(raw, 'inputTokens')
+    || raw.prompt_cache_miss_tokens != null
+    || raw.prompt_cache_hit_tokens != null
   ) {
-    const promptTotal = nonNegInt(raw.prompt_tokens ?? raw.inputTokens);
+    const details = responsesDetails ?? raw.prompt_tokens_details;
     const explicitMiss = raw.prompt_cache_miss_tokens;
-    const explicitHit = raw.prompt_cache_hit_tokens ?? raw.prompt_tokens_details?.cached_tokens ?? raw.cachedTokens;
-    const cacheHit = explicitHit !== undefined ? Math.min(promptTotal, nonNegInt(explicitHit)) : 0;
-    const cacheMiss = explicitMiss !== undefined
+    const explicitHit = raw.prompt_cache_hit_tokens ?? details?.cached_tokens ?? raw.cached_tokens ?? raw.cachedTokens;
+    // DashScope reports these as aliases of the same count, included in prompt_tokens.
+    const reportedWrite = details?.cache_write_tokens ?? details?.cache_creation_input_tokens;
+    const detailedWrite = nonNegInt(reportedWrite);
+    const promptTotal = nonNegInt(
+      raw.prompt_tokens ?? raw.inputTokens ?? raw.input_tokens
+      ?? (nonNegInt(explicitHit) + nonNegInt(explicitMiss) + detailedWrite)
+    );
+    const cacheHit = Math.min(promptTotal, nonNegInt(explicitHit));
+    const includedWrite = Math.min(promptTotal - cacheHit, detailedWrite);
+    const cacheMiss = explicitMiss != null
       ? nonNegInt(explicitMiss)
-      : Math.max(0, promptTotal - cacheHit);
+      : promptTotal - cacheHit - includedWrite;
+    const completionTotal = nonNegInt(raw.completion_tokens ?? raw.outputTokens ?? raw.output_tokens);
     const reasoning = nonNegInt(
       raw.completion_tokens_details?.reasoning_tokens
+      ?? raw.output_tokens_details?.reasoning_tokens
       ?? raw.reasoning_tokens
       ?? raw.reasoningTokens
     );
-    const completionTotal = nonNegInt(raw.completion_tokens ?? raw.outputTokens);
-    const output = Math.max(0, completionTotal - reasoning);
     return {
       cacheMiss,
       cacheHit,
-      cacheWrite: nonNegInt(raw.cacheWrite ?? raw.cache_creation_tokens),
-      output,
+      cacheWrite: reportedWrite == null ? nonNegInt(raw.cache_creation_tokens) : includedWrite,
+      output: Math.max(0, completionTotal - reasoning),
       reasoning,
     };
   }
@@ -424,7 +439,7 @@ function noteSpread(model, entry) {
   spreadWarned.add(k);
   pricingMetrics.pricingProviderSpread += 1;
   console.warn(`[uao] price spread: model "${model}" has providers priced ${spread.toFixed(1)}x apart (${Object.keys(entry.providers).join(', ')}); `
-    + 'provider unknown so the model-level price is used and the profile may be wrong. Set the provider or UAO_MODEL_PROFILE.');
+    + 'provider unknown so a conservative price is used as an estimate. Set the provider or UAO_MODEL_PROFILE.');
 }
 
 /** Unknown provider: take the node with the highest cache discount (miss/hit) -> the most prefix-protective profile.
@@ -454,15 +469,18 @@ function resolveModelEntry(model, table = DEFAULT_PRICE_TABLE, provider = null) 
   // the most cache-discounting node (mostConservativeNode) so the profile resolver stays prefix-safe;
   // dropping that here would price the session at the top-level (often cheapest) sheet instead - we
   // would then judge conservatively but bill optimistically, which is the worst of both worlds.
+  const tableProvider = r.entry?.provider;
+  const providerMismatch = Boolean(provider && tableProvider && tableProvider !== 'custom'
+    && modelKey(tableProvider) !== modelKey(provider));
   return a.providerResolved
-    ? { ...r, entry: a.entry, estimated: false, provider: a.provider }
-    : { ...r, entry: a.entry };
+    ? { ...r, entry: a.entry, provider: a.provider }
+    : { ...r, entry: a.entry, estimated: r.estimated || Boolean(r.entry?.providers) || providerMismatch };
 }
 
 function resolveBase(model, table = DEFAULT_PRICE_TABLE) {
   const models = effectiveModels(table?.models || DEFAULT_PRICE_TABLE.models);
   const key = String(model || '').trim();
-  if (key && models[key]) return { entry: models[key], estimated: false };
+  if (key && models[key]) return { entry: models[key], estimated: Boolean(models[key].estimated) };
 
   if (key) {
     const tagMatch = /:([a-z0-9._-]+)$/i.exec(key);
@@ -486,7 +504,7 @@ function resolveBase(model, table = DEFAULT_PRICE_TABLE) {
 
     for (const candidate of [withoutTag, leaf, dotNormalizedLeaf]) {
       const exact = findExactCaseInsensitive(models, candidate);
-      if (exact) return { entry: exact, estimated: hasRoutingTag };
+      if (exact) return { entry: exact, estimated: hasRoutingTag || Boolean(exact.estimated) };
     }
 
     // Longest-key-first fuzzy match so specific variants (e.g. "gpt-4o-mini")
@@ -541,20 +559,23 @@ export function ratesAt(model, at = Date.now(), table = DEFAULT_PRICE_TABLE, pro
   };
 }
 
+export function getUpstreamUsageCost(rawUsage) {
+  const rawCostVal = rawUsage && typeof rawUsage === 'object'
+    ? (rawUsage.cost ?? rawUsage.total_cost)
+    : undefined;
+  const hasUpstreamCost = (typeof rawCostVal === 'number'
+    || (typeof rawCostVal === 'string' && rawCostVal.trim() !== ''))
+    && Number.isFinite(Number(rawCostVal))
+    && Number(rawCostVal) >= 0;
+  return hasUpstreamCost ? Number(rawCostVal) : null;
+}
+
 export function priceUsage(rawUsage, { model, at = Date.now(), table = DEFAULT_PRICE_TABLE, provider = null } = {}) {
   const buckets = normalizeUsage(rawUsage);
   const rates = ratesAt(model, at, table, provider);
   const scale = 1 / 1_000_000;
-
-  const rawCostVal = rawUsage && typeof rawUsage === 'object'
-    ? (rawUsage.cost ?? rawUsage.total_cost)
-    : undefined;
-  const hasUpstreamCost = rawCostVal !== undefined
-    && rawCostVal !== null
-    && rawCostVal !== ''
-    && Number.isFinite(Number(rawCostVal))
-    && Number(rawCostVal) >= 0;
-  const upstreamCost = hasUpstreamCost ? Number(rawCostVal) : null;
+  const upstreamCost = getUpstreamUsageCost(rawUsage);
+  const hasUpstreamCost = upstreamCost !== null;
 
   const cost = {
     cacheMiss: upstreamCost === 0 ? 0 : buckets.cacheMiss * rates.cacheMiss * scale,

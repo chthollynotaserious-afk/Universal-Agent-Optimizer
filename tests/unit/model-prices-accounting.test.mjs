@@ -29,6 +29,8 @@ test('ratesAt flags unknown models but not known / fuzzy-matched ones', () => {
   assert.equal(unknown.unknownModel, true);
   assert.equal(unknown.estimated, true);
   assert.equal(ratesAt('deepseek-chat').unknownModel, false);
+  assert.equal(ratesAt('deepseek-flash', undefined, undefined, 'deepseek').estimated, true);
+  assert.equal(ratesAt('deepseek-chat', undefined, undefined, 'byteplus').estimated, true);
   assert.equal(ratesAt('openai/gpt-4o-mini').unknownModel, false);
 });
 
@@ -95,7 +97,11 @@ test('proxy /metrics exposes upstream billing and warns once per unknown model',
       await res.text();
     }
     const { billing } = await (await fetch(`${base}/metrics`)).json();
-    assert.deepEqual(billing, { requests: 2, promptTokens: 200, completionTokens: 20, cachedTokens: 80, cost: 0.004 });
+    assert.deepEqual(billing, {
+      requests: 2, upstreamAttempts: 2, upstreamRetries: 0,
+      promptTokens: 200, completionTokens: 20, cachedTokens: 80, cacheWriteTokens: 0, cacheReadReports: 2,
+      cost: 0.004, costReports: 2,
+    });
     assert.equal(warnings.length, 1);
     assert.match(warnings[0], /mystery\/model-z/);
   } finally {

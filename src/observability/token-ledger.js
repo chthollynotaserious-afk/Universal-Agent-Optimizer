@@ -7,6 +7,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { extractCacheUsage } from '../core/cache-guard.js';
 import {
   DEFAULT_PRICE_TABLE,
   ZERO_BUCKETS,
@@ -44,6 +45,7 @@ export class UniversalTokenLedger {
     sessionId = 'default',
     conversationKey = 'default',
     provider = 'deepseek',
+    upstreamProvider = null,
     model = 'deepseek-chat',
     turn = 0,
     step = 0,
@@ -53,7 +55,7 @@ export class UniversalTokenLedger {
     metadata = null,
     ts = this.now(),
   }) {
-    const priced = priceUsage(usage, { model, at: ts, table: this.priceTable });
+    const priced = priceUsage(usage, { model, at: ts, table: this.priceTable, provider: upstreamProvider || provider });
     const buckets = priced.buckets;
     const entry = {
       ts,
@@ -61,6 +63,7 @@ export class UniversalTokenLedger {
       sessionId,
       conversationKey,
       provider,
+      ...(upstreamProvider ? { upstreamProvider } : {}),
       model,
       turn,
       step,
@@ -70,6 +73,8 @@ export class UniversalTokenLedger {
       totalCost: priced.cost.total + Math.max(0, Number(overheadCost) || 0),
       tier: priced.rates.tier,
       estimatedPrice: priced.cost.costSource === 'upstream' ? false : priced.rates.estimated,
+      unknownModel: priced.rates.unknownModel,
+      reportedCacheHitTokens: observed ? extractCacheUsage(usage)?.cached ?? null : null,
       dataSource: observed ? 'observed' : 'estimated',
       ...(metadata ? { metadata } : {}),
     };
@@ -90,6 +95,9 @@ export class UniversalTokenLedger {
     let calls = 0;
     let observedCalls = 0;
     let estimatedCalls = 0;
+    let upstreamCostCalls = 0;
+    let estimatedPriceCalls = 0;
+    let unknownModelCalls = 0;
     const byModel = new Map();
 
     for (const e of this.entries) {
@@ -99,6 +107,9 @@ export class UniversalTokenLedger {
       calls += 1;
       if (e.dataSource === 'observed') observedCalls += 1;
       else estimatedCalls += 1;
+      if (e.cost.costSource === 'upstream') upstreamCostCalls += 1;
+      if (e.estimatedPrice === true) estimatedPriceCalls += 1;
+      if (e.unknownModel === true) unknownModelCalls += 1;
       buckets = addBuckets(buckets, e.buckets);
       apiCost += e.cost.total;
       overheadCost += e.overheadCost;
@@ -119,6 +130,9 @@ export class UniversalTokenLedger {
       calls,
       observedCalls,
       estimatedCalls,
+      upstreamCostCalls,
+      estimatedPriceCalls,
+      unknownModelCalls,
       buckets,
       inputTokens,
       totalTokens,

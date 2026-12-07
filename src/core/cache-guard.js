@@ -30,11 +30,6 @@ export const CACHE_USAGE_ADAPTERS = [
     }),
   },
   {
-    name: 'openai',
-    match: (u) => has(u?.prompt_tokens_details, 'cached_tokens'),
-    read: (u) => ({ cached: nn(u.prompt_tokens_details.cached_tokens), input: nn(u.prompt_tokens) }),
-  },
-  {
     name: 'anthropic',
     match: (u) => has(u, 'cache_read_input_tokens'),
     read: (u) => ({
@@ -43,9 +38,19 @@ export const CACHE_USAGE_ADAPTERS = [
     }),
   },
   {
+    name: 'openai',
+    match: (u) => has(u?.prompt_tokens_details, 'cached_tokens'),
+    read: (u) => ({ cached: nn(u.prompt_tokens_details.cached_tokens), input: nn(u.prompt_tokens ?? u.input_tokens) }),
+  },
+  {
     name: 'responses',
     match: (u) => has(u?.input_tokens_details, 'cached_tokens'),
     read: (u) => ({ cached: nn(u.input_tokens_details.cached_tokens), input: nn(u.input_tokens) }),
+  },
+  {
+    name: 'dashscope',
+    match: (u) => has(u, 'cached_tokens'),
+    read: (u) => ({ cached: nn(u.cached_tokens), input: nn(u.prompt_tokens ?? u.input_tokens) }),
   },
 ];
 
