@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ratesAt, observeProvider, resetProviderState, getPricingMetrics, providerPriceSpread, loadEnvPriceModels, DEFAULT_PRICE_TABLE,
+  createPriceTable,
 } from '../../src/core/model-prices.js';
 import { resolveModelProfile } from '../../src/core/model-profile.js';
 import { UniversalAgentOptimizer } from '../../src/core/optimizer.js';
@@ -140,7 +141,7 @@ test('adapter passes response.provider through; afterResponse observes it', () =
   assert.equal(resolveModelProfile(MODEL, { env: noEnv }).name, 'output-first');
 }));
 
-test('each response uses its own provider for ledger and cost comparison, with missing routes estimated', () => withTable(providersTable, async () => {
+test('each response uses its own provider, with unassigned routes excluded from monetary subtotals', () => withTable(providersTable, async () => {
   const opt = new UniversalAgentOptimizer();
   const ctx = { model: MODEL, provider: 'wafer', conversationKey: 'priced' };
   const usage = { prompt_tokens: 1_000_000, prompt_cache_hit_tokens: 1_000_000, completion_tokens: 0 };
@@ -156,13 +157,54 @@ test('each response uses its own provider for ledger and cost comparison, with m
   assert.ok(Math.abs(opt.costTracker.records[0].baselineCost - 0.15) < 1e-9);
   const configured = await opt.afterResponse(ctx, { usage });
   assert.ok(Math.abs(configured.cost.total - 0.018) < 1e-9);
-  const unknown = await opt.afterResponse({ ...ctx, provider: 'unknown-node' }, { usage });
-  assert.equal(unknown.estimatedPrice, true);
+  const unknown = await opt.afterResponse({ ...ctx, provider: 'unknown-node' }, { usage, baselineUsage });
+  assert.equal(unknown.estimatedPrice, null);
+  assert.equal(unknown.cost.total, null);
+  assert.equal(unknown.unmatchedProvider, true);
+  assert.equal(opt.costTracker.records.at(-1).netSavings, null);
+  assert.equal(opt.costTracker.report().unavailableSavingsSteps, 1);
+  const absent = await opt.afterResponse({ ...ctx, provider: undefined }, { usage });
+  assert.equal(absent.provider, null);
+  assert.equal(absent.cost.total, null);
   const free = await opt.afterResponse(ctx, { usage: { ...usage, total_cost: 0 }, baselineUsage });
   assert.equal(free.cost.costSource, 'upstream');
   assert.equal(free.cost.total, 0);
   assert.equal(opt.costTracker.records.at(-1).optimizedApiCost, 0);
+  const summary = opt.ledger.summary();
+  assert.equal(summary.unavailableCostCalls, 2);
+  assert.equal(summary.upstreamApiCost, 0);
+  assert.equal(summary.upstreamCostCalls, 1);
+  assert.ok(Math.abs(summary.tableApiCost - 0.021) < 1e-9);
 }));
+
+test('billing identity for a direct provider is chosen by the configured route even when upstream reports a vendor', () => withTable({
+  [MODEL]: { providers: { byteplus: { pricing: WAFER }, deepseek: { pricing: BAIDU } } },
+}, async () => {
+  const opt = new UniversalAgentOptimizer();
+  const ctx = { model: MODEL, provider: 'byteplus', conversationKey: 'direct' };
+  const usage = { prompt_tokens: 1_000_000, prompt_cache_hit_tokens: 1_000_000, completion_tokens: 0 };
+  const entry = await opt.afterResponse(ctx, { usage, upstreamProvider: 'deepseek' });
+  assert.equal(entry.upstreamProvider, 'deepseek');
+  assert.ok(Math.abs(entry.cost.total - 0.018) < 1e-9);
+  const alias = await opt.afterResponse({ ...ctx, provider: 'deepseek-official' }, { usage, upstreamProvider: 'byteplus' });
+  assert.ok(Math.abs(alias.cost.total - 0.003) < 1e-9);
+}));
+
+test('an explicitly estimated provider rate remains estimated and missing model metadata cannot borrow a default', async () => {
+  const node = { ...DEFAULT_PRICE_TABLE.models['deepseek-chat'], estimated: true };
+  const priceTable = createPriceTable({
+    models: { fixture: { ...node, estimated: false, providers: { deepseek: node } } },
+  });
+  const opt = new UniversalAgentOptimizer({ priceTable });
+  const ctx = { provider: 'deepseek', conversationKey: 'estimated' };
+  const usage = { prompt_tokens: 100, completion_tokens: 1 };
+  const estimate = await opt.afterResponse({ ...ctx, model: 'fixture' }, { usage });
+  assert.equal(estimate.estimatedPrice, true);
+  assert.equal(estimate.cost.costSource, 'table');
+  const unknown = await opt.afterResponse(ctx, { usage });
+  assert.equal(unknown.model, null);
+  assert.equal(unknown.cost.total, null);
+});
 // ---- streaming provider passthrough ----
 const sseChunks = (provider) => [
   `data: ${JSON.stringify({ id: '1', model: MODEL, choices: [{ delta: { content: 'Hi' } }] })}\n\n`,

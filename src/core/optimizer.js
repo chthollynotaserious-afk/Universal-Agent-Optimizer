@@ -12,7 +12,7 @@
  */
 
 import crypto from 'node:crypto';
-import { DEFAULT_PRICE_TABLE, observeProvider, getPricingMetrics } from './model-prices.js';
+import { DEFAULT_PRICE_TABLE, observeProvider, getPricingMetrics, hasUsageReport } from './model-prices.js';
 import { estimateTokens } from './cache-economics.js';
 import { resolveModelProfile } from './model-profile.js';
 import { extractCacheUsage, resolveCacheGuards } from './cache-guard.js';
@@ -313,20 +313,20 @@ export class UniversalAgentOptimizer {
       );
     }
 
-    const model = ctx.model || 'deepseek-chat';
+    const model = ctx.model ?? null;
     const reportedProvider = response.upstreamProvider ?? response.provider;
     const upstreamProvider = typeof reportedProvider === 'string' ? reportedProvider.trim() : null;
-    const observed = response.observed ?? Boolean(response.usage);
+    const observed = response.observed ?? hasUsageReport(response.usage);
     const entry = this.ledger.record({
       agentId: ctx.agentId || 'default',
       sessionId: prepared?.sessionId || this.globalState.sessions[key] || ctx.sessionId || 'default',
       conversationKey: key,
-      provider: ctx.provider,
+      provider: ctx.provider ?? null,
       upstreamProvider,
       model,
       turn: st.sessionTurns,
       step: ctx.step || 1,
-      usage: response.usage || {},
+      usage: response.usage,
       observed,
       overheadCost: response.overheadCost || 0,
       ts: now,

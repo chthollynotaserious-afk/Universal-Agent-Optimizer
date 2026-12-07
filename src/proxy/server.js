@@ -12,7 +12,9 @@ import http from 'node:http';
 import { UniversalAgentOptimizer } from '../core/optimizer.js';
 import { OpenAICompatibleAdapter } from '../adapters/openai-compatible.js';
 import { AnthropicAdapter } from '../adapters/anthropic.js';
-import { getUpstreamUsageCost, inputTokensOf, normalizeUsage, ratesAt } from '../core/model-prices.js';
+import {
+  accountingProvider, getUpstreamUsageCost, hasUsageReport, inputTokensOf, normalizeUsage, ratesAt,
+} from '../core/model-prices.js';
 import { extractCacheUsage } from '../core/cache-guard.js';
 import { downgradeReasoning } from '../core/model-profile.js';
 
@@ -84,7 +86,7 @@ export function createProxyServer({
   const anthropicAdapter = new AnthropicAdapter({ optimizer: activeOptimizer });
 
   const billing = {
-    requests: 0, upstreamAttempts: 0, upstreamRetries: 0,
+    requests: 0, successfulResponses: 0, usageMissingResponses: 0, upstreamAttempts: 0, upstreamRetries: 0,
     promptTokens: 0, completionTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, cacheReadReports: 0,
     cost: 0, costReports: 0,
   };
@@ -92,7 +94,11 @@ export function createProxyServer({
 
   // Accumulate fields reported in successful upstream responses.
   function recordBilling(usage, model, routeProvider) {
-    if (!usage || typeof usage !== 'object') return;
+    billing.successfulResponses += 1;
+    if (!hasUsageReport(usage)) {
+      billing.usageMissingResponses += 1;
+      return;
+    }
     const buckets = normalizeUsage(usage);
     const upstreamCost = getUpstreamUsageCost(usage);
     billing.requests += 1;
@@ -107,9 +113,9 @@ export function createProxyServer({
     const key = String(model || '').trim();
     if (key && !warnedModels.has(key)) {
       try {
-        if (ratesAt(key, undefined, undefined, routeProvider).unknownModel) {
+        if (ratesAt(key, undefined, undefined, routeProvider, true).unknownModel) {
           warnedModels.add(key);
-          process.stderr.write(`[uao] WARNING: unknown model "${key}" - no price entry, falling back to default rates; net savings may be inaccurate. Set UAO_PRICE_TABLE to inject prices.\n`);
+          process.stderr.write(`[uao] WARNING: unknown model "${key}" - no accounting price entry. Set UAO_PRICE_TABLE to inject prices.\n`);
         }
       } catch {
         // strict mode or a bad price table: surfaced by the optimizer path, not here
@@ -210,8 +216,8 @@ export function createProxyServer({
 
           if (upstreamRes.ok) {
             const { usage, model, provider: upstreamProvider } = extractUsageFromSseBuffer(sseText);
-            recordBilling(usage, model || payload.model, upstreamProvider || routeProvider);
-            if (usage && !reqPassthrough) {
+            recordBilling(usage, model || payload.model, accountingProvider(routeProvider, upstreamProvider));
+            if (hasUsageReport(usage) && !reqPassthrough) {
               await adapter.recordResponse(meta, { model: model || payload.model, usage, ...(upstreamProvider ? { provider: upstreamProvider } : {}) }, prepared);
             }
           }
@@ -226,11 +232,11 @@ export function createProxyServer({
           responseJson = null;
         }
 
-        if (upstreamRes.ok && responseJson) {
+        if (upstreamRes.ok) {
           recordBilling(
-            responseJson.usage ?? responseJson.message?.usage,
-            responseJson.model || responseJson.message?.model || payload.model,
-            responseJson.provider || routeProvider
+            responseJson?.usage ?? responseJson?.message?.usage,
+            responseJson?.model || responseJson?.message?.model || payload.model,
+            accountingProvider(routeProvider, responseJson?.provider)
           );
         }
         if (!reqPassthrough && upstreamRes.ok && responseJson) {

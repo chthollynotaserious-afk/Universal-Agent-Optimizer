@@ -107,6 +107,14 @@ uao print-config --client generic                # curl 示例 + /health
 
 Claude Code 需用 `--upstream https://api.anthropic.com` 启动代理（对应 `POST /v1/messages`）。`uao setup --mode proxy --client <name>` 会打印同样的片段；加 `--write` 才会另存为 UAO 配置同目录下的 `client-<name>.snippet.txt`。绝不修改你的全局 Agent/IDE 配置。运行 `uao doctor --check-connectivity` 可检查上游是否可达，以及 shell 里的 `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` 是否绕过了代理。
 
+#### 三家直连上游的用量和可选价表
+
+每个代理实例连接一个经过认证的上游。DeepSeek 官方使用 `--provider deepseek`，也接受 `deepseek-official`。BytePlus 国际站使用 `--provider byteplus` 并填写以 `/api/v3` 结尾的 SDK 基址。DashScope 使用 `--provider dashscope` 并填写所用地区以 `/compatible-mode/v1` 结尾的 SDK 基址。客户端仍连本地 `/v1`。直连账本以配置的 provider 确定计费身份，响应里的 provider 可能是模型厂商。
+
+BytePlus 和 DashScope 的 Chat Completions 模型支持时，客户端可同时发送 `"stream": true` 与 `"stream_options": {"include_usage": true}`。先检查 BytePlus 文档的模型例外。DeepSeek 官方文档说明最后一个内容块自带用量。UAO 转发客户端自己的流式选项。访问 `GET /metrics` 查看完成的 2xx 响应数 `successfulResponses`、返回用量的响应数 `requests`、缺失用量的响应数 `usageMissingResponses` 和带上游费用的响应数 `costReports`。[DeepSeek Chat API](https://api-docs.deepseek.com/api/create-chat-completion/)、[BytePlus 流式响应](https://docs.byteplus.com/en/docs/modelark/streaming-output?redirect=1)、[DashScope 流式响应](https://docs.modelstudio.console.alibabacloud.com/en/model-studio/stream)。
+
+英文安装文档提供三家的可执行 ESM 配置。示例使用 2026-12-07 核对的公开 USD/百万 token 单价，覆盖 DeepSeek 官方、BytePlus Economy Standard、DashScope 新加坡 International；适用范围、来源、峰谷时区和节假日配置见示例。实际估算前应核对账户的地区、模型、计费版本、适用期及优惠。账本把上游金额汇总在 `upstreamApiCost`，价表估算汇总在 `tableApiCost`，无可用金额的调用计入 `unavailableCostCalls`。显式缓存存储量和按张计费的生图需要各自的独立用量。[三家上游价表示例](INSTALL.md#direct-provider-usage-and-optional-price-tables)。
+
 ### 7.2 DSH Bundle
 
 ```bash

@@ -33,6 +33,7 @@ export class CostTracker {
       at,
       table: this.priceTable,
       observed,
+      accounting: true,
     });
     const rec = { sessionId, at, ...econ };
     this.records.push(rec);
@@ -46,13 +47,18 @@ export class CostTracker {
     let observedCount = 0;
     let estimatedCount = 0;
     let negativeCount = 0;
+    let unavailableSavingsSteps = 0;
 
     for (const r of this.records) {
+      if (r.dataSource === 'observed') observedCount += 1;
+      else estimatedCount += 1;
+      if (r.netSavings == null) {
+        unavailableSavingsSteps += 1;
+        continue;
+      }
       baselineCost += r.baselineCost;
       optimizedTotalCost += r.optimizedTotalCost;
       netSavings += r.netSavings;
-      if (r.dataSource === 'observed') observedCount += 1;
-      else estimatedCount += 1;
       if (r.netSavings < 0) negativeCount += 1;
     }
 
@@ -61,6 +67,7 @@ export class CostTracker {
       observedCount,
       estimatedCount,
       negativeSavingsSteps: negativeCount,
+      unavailableSavingsSteps,
       baselineCost,
       optimizedTotalCost,
       netSavings,

@@ -3,6 +3,7 @@
  */
 import { BaseAgentAdapter } from './base.js';
 import { applyOutputControl } from '../core/model-profile.js';
+import { hasUsageReport } from '../core/model-prices.js';
 
 export class OpenAICompatibleAdapter extends BaseAgentAdapter {
   constructor({ optimizer, provider = 'openai' } = {}) {
@@ -65,12 +66,12 @@ export class OpenAICompatibleAdapter extends BaseAgentAdapter {
         sessionId: meta.sessionId || prepared?.sessionId,
         conversationKey: meta.conversationKey || meta.sessionId,
         provider: meta.provider || this.provider,
-        model: response.model || meta.model || 'gpt-4o-mini',
+        model: response.model || meta.model || null,
         messages: prepared?.messages,
       },
       {
-        usage: response.usage || {},
-        observed: Boolean(response.usage),
+        usage: response.usage,
+        observed: hasUsageReport(response.usage),
         baselineUsage: meta.baselineUsage,
         upstreamProvider: response.provider,
       },

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { ratesAt } from '../../src/core/model-prices.js';
+import { createPriceTable, isPeakAt, ratesAt } from '../../src/core/model-prices.js';
 import { createProxyServer } from '../../src/proxy/server.js';
 
 function tmpJson(name, data) {
@@ -70,6 +70,23 @@ test('UAO_PRICE_STRICT=1 throws on unmatched models only', () => {
   });
 });
 
+test('price windows use the configured timezone, weekday and local holiday', () => {
+  const table = createPriceTable({
+    timeZone: 'Asia/Kuala_Lumpur',
+    peakWindows: ['09:00-12:00', '14:00-18:00'],
+    peakWeekdays: [1, 2, 3, 4, 5],
+    holidays: ['2026-12-08'],
+  });
+  const peak = (value) => isPeakAt(Date.parse(value), table);
+  assert.equal(peak('2026-12-07T00:59:59Z'), false);
+  assert.equal(peak('2026-12-07T01:00:00Z'), true);
+  assert.equal(peak('2026-12-07T04:00:00Z'), false);
+  assert.equal(peak('2026-12-07T06:00:00Z'), true);
+  assert.equal(peak('2026-12-07T10:00:00Z'), false);
+  assert.equal(peak('2026-12-08T01:00:00Z'), false);
+  assert.equal(peak('2026-12-12T01:00:00Z'), false);
+});
+
 test('proxy /metrics exposes upstream billing and warns once per unknown model', async () => {
   const fetchImpl = async () => new Response(JSON.stringify({
     model: 'mystery/model-z',
@@ -98,7 +115,7 @@ test('proxy /metrics exposes upstream billing and warns once per unknown model',
     }
     const { billing } = await (await fetch(`${base}/metrics`)).json();
     assert.deepEqual(billing, {
-      requests: 2, upstreamAttempts: 2, upstreamRetries: 0,
+      requests: 2, successfulResponses: 2, usageMissingResponses: 0, upstreamAttempts: 2, upstreamRetries: 0,
       promptTokens: 200, completionTokens: 20, cachedTokens: 80, cacheWriteTokens: 0, cacheReadReports: 2,
       cost: 0.004, costReports: 2,
     });

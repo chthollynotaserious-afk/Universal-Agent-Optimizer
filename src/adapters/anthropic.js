@@ -3,6 +3,7 @@
  * Supports `system` blocks with explicit `cache_control` breakpoint preservation.
  */
 import { BaseAgentAdapter } from './base.js';
+import { hasUsageReport } from '../core/model-prices.js';
 
 export class AnthropicAdapter extends BaseAgentAdapter {
   constructor({ optimizer } = {}) {
@@ -59,12 +60,12 @@ export class AnthropicAdapter extends BaseAgentAdapter {
         sessionId: meta.sessionId || prepared?.sessionId,
         conversationKey: meta.conversationKey || meta.sessionId,
         provider: meta.provider || 'anthropic',
-        model: response.model || meta.model || 'claude-sonnet-4',
+        model: response.model || response.message?.model || meta.model || null,
         messages: prepared?.messages,
       },
       {
-        usage: usage || {},
-        observed: Boolean(usage),
+        usage,
+        observed: hasUsageReport(usage),
         baselineUsage: meta.baselineUsage,
         upstreamProvider: response.provider,
       },

@@ -201,18 +201,20 @@ export function normalizeUsage(raw) {
       raw.prompt_tokens ?? raw.inputTokens ?? raw.input_tokens
       ?? (nonNegInt(explicitHit) + nonNegInt(explicitMiss) + detailedWrite)
     );
-    const cacheHit = Math.min(promptTotal, nonNegInt(explicitHit));
+    const cacheHit = explicitHit == null && explicitMiss != null
+      ? Math.max(0, promptTotal - nonNegInt(explicitMiss) - detailedWrite)
+      : Math.min(promptTotal, nonNegInt(explicitHit));
     const includedWrite = Math.min(promptTotal - cacheHit, detailedWrite);
-    const cacheMiss = explicitMiss != null
-      ? nonNegInt(explicitMiss)
-      : promptTotal - cacheHit - includedWrite;
-    const completionTotal = nonNegInt(raw.completion_tokens ?? raw.outputTokens ?? raw.output_tokens);
-    const reasoning = nonNegInt(
+    const cacheMiss = promptTotal - cacheHit - includedWrite;
+    const reportedCompletion = raw.completion_tokens ?? raw.outputTokens ?? raw.output_tokens;
+    const reportedReasoning = nonNegInt(
       raw.completion_tokens_details?.reasoning_tokens
       ?? raw.output_tokens_details?.reasoning_tokens
       ?? raw.reasoning_tokens
       ?? raw.reasoningTokens
     );
+    const completionTotal = nonNegInt(reportedCompletion ?? reportedReasoning);
+    const reasoning = Math.min(completionTotal, reportedReasoning);
     return {
       cacheMiss,
       cacheHit,
@@ -264,17 +266,40 @@ function parseWindow(win) {
   };
 }
 
+const priceClocks = new Map();
+function priceClock(date, timeZone) {
+  if (!timeZone) {
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return { dateKey: `${date.getFullYear()}-${month}-${day}`, weekday: date.getDay(), minutes: date.getHours() * 60 + date.getMinutes() };
+  }
+  if (!priceClocks.has(timeZone)) {
+    priceClocks.set(timeZone, new Intl.DateTimeFormat('en-GB', {
+      timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }));
+  }
+  const parts = Object.fromEntries(priceClocks.get(timeZone).formatToParts(date).map(({ type, value }) => [type, value]));
+  const dateKey = `${parts.year}-${parts.month}-${parts.day}`;
+  return {
+    dateKey,
+    weekday: new Date(`${dateKey}T00:00:00Z`).getUTCDay(),
+    minutes: Number(parts.hour) * 60 + Number(parts.minute),
+  };
+}
+
 export function isPeakAt(at = Date.now(), table = DEFAULT_PRICE_TABLE) {
   const windows = Array.isArray(table?.peakWindows) ? table.peakWindows : [];
   if (windows.length === 0) return false;
-  const d = new Date(Number(at) || Date.now());
+  const timestamp = Number(at);
+  const d = new Date(Number.isFinite(timestamp) ? timestamp : Date.now());
+  const { dateKey, weekday, minutes } = priceClock(d, table?.timeZone);
+  if (Array.isArray(table?.holidays) && table.holidays.includes(dateKey)) return false;
   const weekdays = Array.isArray(table?.peakWeekdays) ? table.peakWeekdays : [0, 1, 2, 3, 4, 5, 6];
-  if (weekdays.length > 0 && !weekdays.includes(d.getDay())) return false;
-  const mins = d.getHours() * 60 + d.getMinutes();
+  if (weekdays.length > 0 && !weekdays.includes(weekday)) return false;
   for (const w of windows) {
     const parsed = parseWindow(w);
     if (!parsed) continue;
-    if (mins >= parsed.startMin && mins < parsed.endMin) return true;
+    if (minutes >= parsed.startMin && minutes < parsed.endMin) return true;
   }
   return false;
 }
@@ -452,32 +477,33 @@ function mostConservativeNode(entry) {
 }
 
 /** Pick the provider-specific price when the provider is known; otherwise warn on a wide spread and keep the wildcard. */
-export function applyProvider(entry, model, provider) {
+export function applyProvider(entry, model, provider, allowObservedProvider = true) {
   if (!entry?.providers) return { entry, providerResolved: false };
-  const p = provider || getObservedProvider(model);
+  const p = provider || (allowObservedProvider ? getObservedProvider(model) : null);
   const hit = providerEntry(entry, p);
   if (hit) return { entry: { ...hit, providers: entry.providers }, providerResolved: true, provider: p };
   noteSpread(model, entry);
   return { entry: mostConservativeNode(entry), providerResolved: false };
 }
 
-function resolveModelEntry(model, table = DEFAULT_PRICE_TABLE, provider = null) {
-  const r = resolveBase(model, table);
+function resolveModelEntry(model, table = DEFAULT_PRICE_TABLE, provider = null, accounting = false) {
+  const r = resolveBase(model, table, accounting);
   if (r.unknownModel) return r;
-  const a = applyProvider(r.entry, model, provider);
+  const a = applyProvider(r.entry, model, provider, !accounting);
   // Billing must agree with judging. When the provider is unknown, applyProvider already handed back
   // the most cache-discounting node (mostConservativeNode) so the profile resolver stays prefix-safe;
   // dropping that here would price the session at the top-level (often cheapest) sheet instead - we
   // would then judge conservatively but bill optimistically, which is the worst of both worlds.
   const tableProvider = r.entry?.provider;
-  const providerMismatch = Boolean(provider && tableProvider && tableProvider !== 'custom'
+  const providerMismatch = Boolean((provider || accounting) && tableProvider && tableProvider !== 'custom'
     && modelKey(tableProvider) !== modelKey(provider));
+  const unmatchedProvider = !a.providerResolved && (Boolean(r.entry?.providers) || providerMismatch);
   return a.providerResolved
-    ? { ...r, entry: a.entry, provider: a.provider }
-    : { ...r, entry: a.entry, estimated: r.estimated || Boolean(r.entry?.providers) || providerMismatch };
+    ? { ...r, entry: a.entry, provider: a.provider, estimated: r.estimated || Boolean(a.entry.estimated) }
+    : { ...r, entry: a.entry, unmatchedProvider, estimated: r.estimated || unmatchedProvider };
 }
 
-function resolveBase(model, table = DEFAULT_PRICE_TABLE) {
+function resolveBase(model, table = DEFAULT_PRICE_TABLE, accounting = false) {
   const models = effectiveModels(table?.models || DEFAULT_PRICE_TABLE.models);
   const key = String(model || '').trim();
   if (key && models[key]) return { entry: models[key], estimated: Boolean(models[key].estimated) };
@@ -514,19 +540,19 @@ function resolveBase(model, table = DEFAULT_PRICE_TABLE) {
 
     for (const [candidate, entry] of sortedEntries) {
       const candLower = candidate.toLowerCase();
-      if (needles.some((n) => n.startsWith(candLower))) {
+      if (!accounting && needles.some((n) => n.startsWith(candLower))) {
         return { entry, estimated: true };
       }
     }
     for (const [candidate, entry] of sortedEntries) {
       const candLower = candidate.toLowerCase();
-      if (needles.some((n) => n.includes(candLower))) {
+      if (!accounting && needles.some((n) => n.includes(candLower))) {
         return { entry, estimated: true };
       }
     }
   }
 
-  if (isPriceStrict()) {
+  if (!accounting && isPriceStrict()) {
     throw new Error(`UAO_PRICE_STRICT=1: no price entry for model "${key}"; inject one via UAO_PRICE_TABLE or a custom price table`);
   }
   const fallbackKey = table?.defaultModel || 'deepseek-chat';
@@ -537,8 +563,8 @@ function resolveBase(model, table = DEFAULT_PRICE_TABLE) {
   };
 }
 
-export function ratesAt(model, at = Date.now(), table = DEFAULT_PRICE_TABLE, provider = null) {
-  const { entry, estimated, unknownModel = false } = resolveModelEntry(model, table, provider);
+export function ratesAt(model, at = Date.now(), table = DEFAULT_PRICE_TABLE, provider = null, accounting = false) {
+  const { entry, estimated, unknownModel = false, unmatchedProvider = false } = resolveModelEntry(model, table, provider, accounting);
   const peak = isPeakAt(at, table);
   const base = entry?.off || per1M(0, 0, 0);
   const mult = peak ? (Number(table?.peakMultiplier) || 1) : 1;
@@ -555,6 +581,7 @@ export function ratesAt(model, at = Date.now(), table = DEFAULT_PRICE_TABLE, pro
     tier: peak ? 'peak' : 'off',
     estimated,
     unknownModel,
+    unmatchedProvider,
     ...selected,
   };
 }
@@ -570,23 +597,40 @@ export function getUpstreamUsageCost(rawUsage) {
   return hasUpstreamCost ? Number(rawCostVal) : null;
 }
 
-export function priceUsage(rawUsage, { model, at = Date.now(), table = DEFAULT_PRICE_TABLE, provider = null } = {}) {
+export function hasUsageReport(usage) {
+  return Boolean(usage && typeof usage === 'object' && !Array.isArray(usage) && Object.keys(usage).length);
+}
+
+// On a direct route, a response's provider label may name the model vendor rather than the site that bills.
+const directProviders = new Set(['deepseek', 'byteplus', 'dashscope']);
+export function accountingProvider(provider, upstreamProvider) {
+  const route = modelKey(provider);
+  if (route === 'deepseek-official') return 'deepseek';
+  return directProviders.has(route) ? route : upstreamProvider || provider || null;
+}
+
+export function priceUsage(rawUsage, { model, at = Date.now(), table = DEFAULT_PRICE_TABLE, provider = null, accounting = false } = {}) {
   const buckets = normalizeUsage(rawUsage);
-  const rates = ratesAt(model, at, table, provider);
+  const rates = ratesAt(model, at, table, provider, accounting);
   const scale = 1 / 1_000_000;
   const upstreamCost = getUpstreamUsageCost(rawUsage);
   const hasUpstreamCost = upstreamCost !== null;
+  const unavailable = accounting && (!hasUsageReport(rawUsage) || rates.unknownModel || rates.unmatchedProvider);
+  const rateCost = (tokens, rate) => {
+    if (unavailable) return null;
+    return upstreamCost === 0 ? 0 : tokens * rate * scale;
+  };
 
   const cost = {
-    cacheMiss: upstreamCost === 0 ? 0 : buckets.cacheMiss * rates.cacheMiss * scale,
-    cacheHit: upstreamCost === 0 ? 0 : buckets.cacheHit * rates.cacheHit * scale,
-    cacheWrite: upstreamCost === 0 ? 0 : buckets.cacheWrite * rates.cacheWrite * scale,
-    output: upstreamCost === 0 ? 0 : buckets.output * rates.output * scale,
-    reasoning: upstreamCost === 0 ? 0 : buckets.reasoning * rates.reasoning * scale,
-    total: 0,
-    costSource: hasUpstreamCost ? 'upstream' : 'table',
+    cacheMiss: rateCost(buckets.cacheMiss, rates.cacheMiss),
+    cacheHit: rateCost(buckets.cacheHit, rates.cacheHit),
+    cacheWrite: rateCost(buckets.cacheWrite, rates.cacheWrite),
+    output: rateCost(buckets.output, rates.output),
+    reasoning: rateCost(buckets.reasoning, rates.reasoning),
+    total: null,
+    costSource: hasUpstreamCost ? 'upstream' : unavailable ? 'unavailable' : 'table',
   };
-  const tableTotal = cost.cacheMiss + cost.cacheHit + cost.cacheWrite + cost.output + cost.reasoning;
+  const tableTotal = unavailable ? null : cost.cacheMiss + cost.cacheHit + cost.cacheWrite + cost.output + cost.reasoning;
   cost.total = hasUpstreamCost ? upstreamCost : tableTotal;
   return { buckets, rates, cost };
 }

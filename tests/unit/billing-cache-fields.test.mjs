@@ -10,6 +10,10 @@ const CASES = [
   { name: 'openai', usage: { prompt_tokens: 1000, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 400 } }, prompt: 1000, cached: 400 },
   { name: 'anthropic', usage: { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 800, cache_creation_input_tokens: 100, prompt_tokens_details: { cached_tokens: 800 } }, prompt: 1000, cached: 800, written: 100 },
   { name: 'responses', usage: { input_tokens: 1000, output_tokens: 10, input_tokens_details: { cached_tokens: 250 } }, prompt: 1000, cached: 250 },
+  { name: 'responses fields outrank chat aliases', usage: { input_tokens: 1000, output_tokens: 10, input_tokens_details: { cached_tokens: 250 }, prompt_tokens_details: { cached_tokens: 999 } }, prompt: 1000, cached: 250 },
+  { name: 'gemini', usage: { promptTokenCount: 1000, candidatesTokenCount: 10, cachedContentTokenCount: 300 }, prompt: 1000, cached: 300 },
+  { name: 'legacy alias', usage: { inputTokens: 1000, outputTokens: 10, cachedTokens: 200 }, prompt: 1000, cached: 200 },
+  { name: 'authoritative totals', usage: { prompt_tokens: 1000, completion_tokens: 10, prompt_cache_hit_tokens: 700, prompt_cache_miss_tokens: 700, completion_tokens_details: { reasoning_tokens: 15 } }, prompt: 1000, cached: 700 },
   { name: 'dashscope explicit cache', usage: { prompt_tokens: 1000, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 700, cache_creation_input_tokens: 700 } }, prompt: 1000, cached: 0, written: 700 },
   { name: 'dashscope native', usage: { input_tokens: 1000, output_tokens: 10, cached_tokens: 400 }, prompt: 1000, cached: 400 },
   { name: 'no cache field', usage: { prompt_tokens: 1000, completion_tokens: 10 }, prompt: 1000, cached: 0 },
@@ -73,14 +77,45 @@ test('proxy forwards each Chat Completions SDK base without duplicating or repla
       assert.equal(entry.provider, route.provider);
       assert.equal(entry.model, 'unknown/model-from-request');
       assert.equal(entry.unknownModel, true);
-      assert.equal(entry.estimatedPrice, true);
+      assert.equal(entry.estimatedPrice, null);
+      assert.equal(entry.cost.costSource, 'unavailable');
+      assert.equal(entry.cost.total, null);
       const summary = optimizer.ledger.summary();
       assert.equal(summary.unknownModelCalls, 1);
-      assert.equal(summary.estimatedPriceCalls, 1);
+      assert.equal(summary.unavailableCostCalls, 1);
       assert.equal(summary.upstreamCostCalls, 0);
+      assert.equal(summary.tableApiCost, 0);
     } finally {
       await new Promise((r) => proxy.close(r));
     }
+  }
+});
+
+test('vanilla SSE 200 without usage is counted as missing without changing the client request or bytes', async () => {
+  const stream = 'data: {"choices":[{"delta":{"content":"ok"}}],"usage":null}\n\ndata: [DONE]\n\n';
+  const sent = [];
+  const fetchImpl = async (_url, { body }) => {
+    sent.push(JSON.parse(body));
+    return new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+  };
+  const optimizer = new UniversalAgentOptimizer();
+  const proxy = createProxyServer({ optimizer, upstreamBaseUrl: 'https://upstream.invalid', fetchImpl, provider: 'dashscope' });
+  await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${proxy.address().port}`;
+  try {
+    const request = { model: 'gpt-4o-mini', stream: true, messages: [{ role: 'user', content: 'hello' }] };
+    const res = await fetch(`${base}/v1/chat/completions`, { method: 'POST', body: JSON.stringify(request) });
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), stream);
+    assert.equal(Object.hasOwn(sent[0], 'stream_options'), false);
+    const { billing } = await (await fetch(`${base}/metrics`)).json();
+    assert.equal(billing.successfulResponses, 1);
+    assert.equal(billing.usageMissingResponses, 1);
+    assert.equal(billing.requests, 0);
+    assert.equal(billing.costReports, 0);
+    assert.equal(optimizer.ledger.summary().calls, 0);
+  } finally {
+    await new Promise((r) => proxy.close(r));
   }
 });
 
