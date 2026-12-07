@@ -331,10 +331,14 @@ export async function runCli(argv = [], io = { stdout: console.log, stderr: cons
       io.stdout(json);
       return { code: 0, summary };
     }
+    const amount = (value) => `$${value.toFixed(6)}`;
+    const costLine = summary.unavailableCostCalls > 0
+      ? `Known subtotal: ${amount(summary.totalCost)} | Known API cost: ${amount(summary.apiCost)} | Overhead: ${amount(summary.overheadCost)} | Calls without cost: ${summary.unavailableCostCalls}`
+      : `API Cost: ${amount(summary.apiCost)} | Overhead: ${amount(summary.overheadCost)} | Total: ${amount(summary.totalCost)}`;
     const lines = [
       `Ledger: ${resolved}`,
       `Calls: ${summary.calls} (observed=${summary.observedCalls}, estimated=${summary.estimatedCalls})`,
-      `API Cost: $${summary.apiCost.toFixed(6)} | Overhead: $${summary.overheadCost.toFixed(6)} | Total: $${summary.totalCost.toFixed(6)}`,
+      costLine,
       `Tokens: input=${summary.inputTokens} (cacheHit=${summary.buckets.cacheHit}, cacheMiss=${summary.buckets.cacheMiss}, cacheWrite=${summary.buckets.cacheWrite}) | output=${summary.buckets.output}`,
     ];
     const out = lines.join('\n');

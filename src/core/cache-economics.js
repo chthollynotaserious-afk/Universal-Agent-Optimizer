@@ -8,7 +8,7 @@
  * and models provider-specific caching semantics.
  */
 
-import { DEFAULT_PRICE_TABLE, normalizeUsage, priceUsage, ratesAt, inputTokensOf } from './model-prices.js';
+import { DEFAULT_PRICE_TABLE, accountingProvider, normalizeUsage, priceUsage, ratesAt, inputTokensOf } from './model-prices.js';
 
 export const PROVIDER_CACHE_PROFILES = Object.freeze({
   deepseek: Object.freeze({
@@ -160,25 +160,31 @@ export function evaluateOptimizationEconomics({
   rebuildPenaltyTokens = 0,
   model = 'deepseek-chat',
   provider = 'deepseek',
+  upstreamProvider = null,
   at = Date.now(),
   table = DEFAULT_PRICE_TABLE,
   observed = false,
+  accounting = false,
 } = {}) {
-  const basePriced = priceUsage(baselineUsage, { model, at, table });
-  const optPriced = priceUsage(optimizedUsage, { model, at, table });
-  const rates = ratesAt(model, at, table);
+  const pricingContext = { model, at, table, provider: accountingProvider(provider, upstreamProvider), accounting };
+  const basePriced = priceUsage(baselineUsage, pricingContext);
+  const optPriced = priceUsage(optimizedUsage, pricingContext);
+  const { rates } = optPriced;
   const profile = getCacheProfile(provider);
 
   const safeOverhead = Math.max(0, Number(overheadCost) || 0);
   // If prefix cache was broken, invalidated tokens get re-billed at miss - hit delta on next step
   const missMinusHitRate = Math.max(0, rates.cacheMiss - rates.cacheHit) / 1_000_000;
-  const rebuildCost = Math.max(0, Number(rebuildPenaltyTokens) || 0) * missMinusHitRate;
+  const penaltyTokens = Math.max(0, Number(rebuildPenaltyTokens) || 0);
+  const rebuildCost = penaltyTokens > 0 && accounting && (rates.unknownModel || rates.unmatchedProvider)
+    ? null : penaltyTokens * missMinusHitRate;
 
   const baselineCost = basePriced.cost.total;
   const optimizedApiCost = optPriced.cost.total;
-  const optimizedTotalCost = optimizedApiCost + safeOverhead + rebuildCost;
-  const netSavings = baselineCost - optimizedTotalCost;
-  const savingsPct = baselineCost > 0 ? (netSavings / baselineCost) * 100 : 0;
+  const optimizedTotalCost = optimizedApiCost == null || rebuildCost == null
+    ? null : optimizedApiCost + safeOverhead + rebuildCost;
+  const netSavings = baselineCost == null || optimizedTotalCost == null ? null : baselineCost - optimizedTotalCost;
+  const savingsPct = netSavings == null ? null : baselineCost > 0 ? (netSavings / baselineCost) * 100 : 0;
 
   const baseInput = inputTokensOf(basePriced.buckets);
   const optInput = inputTokensOf(optPriced.buckets);
@@ -198,7 +204,7 @@ export function evaluateOptimizationEconomics({
     netSavings,
     savingsPct,
     tokenDelta: baseInput - optInput,
-    shouldFallback: netSavings < 0,
+    shouldFallback: netSavings == null || netSavings < 0,
     baselineBuckets: normalizeUsage(baselineUsage),
     optimizedBuckets: normalizeUsage(optimizedUsage),
   };

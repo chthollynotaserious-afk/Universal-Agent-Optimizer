@@ -56,6 +56,7 @@ test('CLI runCli supports --version, --help, benchmark --json, inspect-ledger, a
     ledger.record({
       agentId: 'cli-test',
       sessionId: 's1',
+      provider: 'openai',
       model: 'gpt-4o-mini',
       usage: { prompt_tokens: 1000, prompt_tokens_details: { cached_tokens: 500 }, completion_tokens: 50 },
       observed: true,
@@ -67,6 +68,13 @@ test('CLI runCli supports --version, --help, benchmark --json, inspect-ledger, a
     const summary = JSON.parse(io4.outText());
     assert.equal(summary.calls, 1);
     assert.equal(summary.buckets.cacheHit, 500);
+    assert.equal(summary.unavailableCostCalls, 0);
+
+    ledger.record({ provider: 'byteplus', model: 'unmapped-model', usage: { prompt_tokens: 1000 } });
+    const ioIncomplete = makeIo();
+    const incomplete = await runCli(['inspect-ledger', ledgerFile], ioIncomplete);
+    assert.equal(incomplete.code, 0);
+    assert.match(ioIncomplete.outText(), /Known subtotal: .*Calls without cost: 1/);
 
     // proxy validation error when upstream missing
     const ioErr = makeIo();

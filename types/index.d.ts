@@ -11,6 +11,8 @@ export interface UsageBuckets {
 export interface ModelRates {
   tier: string;
   estimated: boolean;
+  unknownModel: boolean;
+  unmatchedProvider: boolean;
   cacheMiss: number;
   cacheHit: number;
   cacheWrite: number;
@@ -21,8 +23,10 @@ export interface ModelRates {
 export interface PriceModelEntry {
   label: string;
   provider: string;
-  off: Omit<ModelRates, 'tier' | 'estimated'>;
-  peak?: Omit<ModelRates, 'tier' | 'estimated'>;
+  estimated?: boolean;
+  off: Omit<ModelRates, 'tier' | 'estimated' | 'unknownModel' | 'unmatchedProvider'>;
+  peak?: Omit<ModelRates, 'tier' | 'estimated' | 'unknownModel' | 'unmatchedProvider'>;
+  providers?: Record<string, PriceModelEntry>;
 }
 
 export interface PriceTable {
@@ -33,6 +37,7 @@ export interface PriceTable {
   peakMultiplier: number;
   peakWindows: unknown[];
   peakWeekdays: number[];
+  timeZone?: string;
   holidays: string[];
   defaultModel: string;
   models: Record<string, PriceModelEntry>;
@@ -53,6 +58,14 @@ export interface PricedUsageResult {
   };
 }
 
+export interface AccountingPricedUsageResult {
+  buckets: UsageBuckets;
+  rates: ModelRates;
+  cost: Record<'cacheMiss' | 'cacheHit' | 'cacheWrite' | 'output' | 'reasoning' | 'total', number | null> & {
+    costSource: 'upstream' | 'table' | 'unavailable';
+  };
+}
+
 export interface CacheProfile {
   provider: string;
   minPrefixTokens: number;
@@ -70,12 +83,12 @@ export interface PrefixStabilityReport {
 }
 
 export interface OptimizationEconomicsReport {
-  baselineCost: number;
-  optimizedApiCost: number;
+  baselineCost: number | null;
+  optimizedApiCost: number | null;
   overheadCost: number;
   cacheRebuildPenalty: number;
   totalOptimizedCost: number;
-  netSavings: number;
+  netSavings: number | null;
   netSavingsPct: number;
   profitable: boolean;
   dataSource: 'observed' | 'estimated';
@@ -131,6 +144,7 @@ export interface PreparedRequest {
 
 export interface OptimizerResponse {
   usage?: Record<string, unknown>;
+  upstreamProvider?: string;
   observed?: boolean;
   overheadCost?: number;
   baselineUsage?: Record<string, unknown>;
@@ -142,16 +156,20 @@ export interface LedgerEntry {
   agentId: string;
   sessionId: string;
   conversationKey: string;
-  provider: string;
-  model: string;
+  provider: string | null;
+  upstreamProvider?: string;
+  model: string | null;
   turn: number;
   step: number;
   buckets: UsageBuckets;
-  cost: PricedUsageResult['cost'];
+  cost: AccountingPricedUsageResult['cost'];
   overheadCost: number;
-  totalCost: number;
+  totalCost: number | null;
   tier: string;
-  estimatedPrice: boolean;
+  estimatedPrice: boolean | null;
+  unknownModel?: boolean;
+  unmatchedProvider?: boolean;
+  reportedCacheHitTokens?: number | null;
   dataSource: 'observed' | 'estimated';
   metadata?: Record<string, unknown>;
 }
@@ -200,14 +218,14 @@ export const ZERO_BUCKETS: Readonly<UsageBuckets>;
 
 export function normalizeUsage(usage?: Record<string, unknown>): UsageBuckets;
 export function priceUsage(
+  usage: Record<string, unknown> | undefined,
+  opts: { model?: string; at?: number; table?: PriceTable; provider?: string | null; accounting: true }
+): AccountingPricedUsageResult;
+export function priceUsage(
   usage?: Record<string, unknown>,
-  opts?: { model?: string; at?: number; table?: PriceTable }
+  opts?: { model?: string; at?: number; table?: PriceTable; provider?: string | null }
 ): PricedUsageResult;
-export function ratesAt(opts?: {
-  model?: string;
-  at?: number;
-  table?: PriceTable;
-}): ModelRates;
+export function ratesAt(model?: string, at?: number, table?: PriceTable, provider?: string | null, accounting?: boolean): ModelRates;
 export function createPriceTable(overrides?: Partial<PriceTable>): PriceTable;
 
 export const PROVIDER_CACHE_PROFILES: Record<string, CacheProfile>;
@@ -225,6 +243,7 @@ export function evaluateOptimizationEconomics(opts: {
   optimizedUsage?: Record<string, unknown>;
   model?: string;
   provider?: string;
+  upstreamProvider?: string;
   overheadCost?: number;
   cacheRebuildPenalty?: number;
   observed?: boolean;
@@ -411,10 +430,16 @@ export class UniversalTokenLedger {
     calls: number;
     observedCalls: number;
     estimatedCalls: number;
+    upstreamCostCalls: number;
+    estimatedPriceCalls: number;
+    unknownModelCalls: number;
+    unavailableCostCalls: number;
     buckets: UsageBuckets;
     inputTokens: number;
     totalTokens: number;
     apiCost: number;
+    upstreamApiCost: number;
+    tableApiCost: number;
     overheadCost: number;
     totalCost: number;
     byModel: Record<string, unknown>;
