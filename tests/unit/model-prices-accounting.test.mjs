@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { createPriceTable, isPeakAt, ratesAt } from '../../src/core/model-prices.js';
+import { createPriceTable, isPeakAt, priceUsage, ratesAt } from '../../src/core/model-prices.js';
 import { createProxyServer } from '../../src/proxy/server.js';
 
 function tmpJson(name, data) {
@@ -85,6 +85,20 @@ test('price windows use the configured timezone, weekday and local holiday', () 
   assert.equal(peak('2026-12-07T10:00:00Z'), false);
   assert.equal(peak('2026-12-08T01:00:00Z'), false);
   assert.equal(peak('2026-12-12T01:00:00Z'), false);
+});
+
+test('aggregate-only or partial token usage cannot be priced as zero on a known route', () => {
+  const opts = { model: 'gpt-4o-mini', provider: 'openai', accounting: true };
+  for (const usage of [{ total_tokens: 123 }, { unrecognized: 1 }, {}, { prompt_tokens: 123 }]) {
+    const { cost } = priceUsage(usage, opts);
+    assert.equal(cost.costSource, 'unavailable');
+    assert.equal(cost.total, null);
+  }
+  assert.equal(priceUsage({ prompt_tokens: 0, completion_tokens: 0 }, opts).cost.total, 0);
+  const reported = priceUsage({ total_tokens: 123, total_cost: 0 }, opts).cost;
+  assert.equal(reported.costSource, 'upstream');
+  assert.equal(reported.total, 0);
+  assert.equal(reported.cacheMiss, null);
 });
 
 test('proxy /metrics exposes upstream billing and warns once per unknown model', async () => {

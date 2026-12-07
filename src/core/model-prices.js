@@ -601,6 +601,26 @@ export function hasUsageReport(usage) {
   return Boolean(usage && typeof usage === 'object' && !Array.isArray(usage) && Object.keys(usage).length);
 }
 
+function hasBillableTokenUsage(usage) {
+  if (!hasUsageReport(usage)) return false;
+  const count = (value) => {
+    const numeric = typeof value === 'number' || (typeof value === 'string' && value.trim() !== '');
+    return numeric && Number.isFinite(Number(value)) && Number(value) >= 0;
+  };
+  if (['cacheMiss', 'cacheHit', 'cacheWrite'].some((key) => Object.hasOwn(usage, key))) {
+    return [usage.cacheMiss, usage.cacheHit, usage.cacheWrite].some(count)
+      && count(usage.output ?? usage.outputTokens);
+  }
+  if (Object.hasOwn(usage, 'promptTokenCount') || Object.hasOwn(usage, 'candidatesTokenCount')) {
+    return count(usage.promptTokenCount) && count(usage.candidatesTokenCount);
+  }
+  const prompt = usage.prompt_tokens ?? usage.inputTokens ?? usage.input_tokens;
+  const completion = usage.completion_tokens ?? usage.outputTokens ?? usage.output_tokens;
+  const completeSplit = count(usage.prompt_cache_hit_tokens) && count(usage.prompt_cache_miss_tokens);
+  return ((count(prompt) || completeSplit) && count(completion))
+    || (count(usage.input) && count(usage.output));
+}
+
 // On a direct route, a response's provider label may name the model vendor rather than the site that bills.
 const directProviders = new Set(['deepseek', 'byteplus', 'dashscope']);
 export function accountingProvider(provider, upstreamProvider) {
@@ -615,7 +635,7 @@ export function priceUsage(rawUsage, { model, at = Date.now(), table = DEFAULT_P
   const scale = 1 / 1_000_000;
   const upstreamCost = getUpstreamUsageCost(rawUsage);
   const hasUpstreamCost = upstreamCost !== null;
-  const unavailable = accounting && (!hasUsageReport(rawUsage) || rates.unknownModel || rates.unmatchedProvider);
+  const unavailable = accounting && (!hasBillableTokenUsage(rawUsage) || rates.unknownModel || rates.unmatchedProvider);
   const rateCost = (tokens, rate) => {
     if (unavailable) return null;
     return upstreamCost === 0 ? 0 : tokens * rate * scale;

@@ -145,7 +145,7 @@ test('each response uses its own provider, with unassigned routes excluded from 
   const opt = new UniversalAgentOptimizer();
   const ctx = { model: MODEL, provider: 'wafer', conversationKey: 'priced' };
   const usage = { prompt_tokens: 1_000_000, prompt_cache_hit_tokens: 1_000_000, completion_tokens: 0 };
-  const baselineUsage = { prompt_tokens: 1_000_000 };
+  const baselineUsage = { prompt_tokens: 1_000_000, completion_tokens: 0 };
   // Prior response/provider observations cannot replace the current identity.
   observeProvider(MODEL, 'wafer');
   const exact = await opt.afterResponse(ctx, { usage, baselineUsage, upstreamProvider: 'Baidu' });
