@@ -113,7 +113,7 @@ export function createProxyServer({
     const key = String(model || '').trim();
     if (key && !warnedModels.has(key)) {
       try {
-        if (ratesAt(key, undefined, undefined, routeProvider, true).unknownModel) {
+        if (ratesAt(key, undefined, activeOptimizer.priceTable, routeProvider, true).unknownModel) {
           warnedModels.add(key);
           process.stderr.write(`[uao] WARNING: unknown model "${key}" - no accounting price entry. Set UAO_PRICE_TABLE to inject prices.\n`);
         }

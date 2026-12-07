@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createPriceTable, isPeakAt, priceUsage, ratesAt } from '../../src/core/model-prices.js';
+import { UniversalAgentOptimizer } from '../../src/core/optimizer.js';
 import { createProxyServer } from '../../src/proxy/server.js';
 
 function tmpJson(name, data) {
@@ -101,13 +102,22 @@ test('aggregate-only or partial token usage cannot be priced as zero on a known 
   assert.equal(reported.cacheMiss, null);
 });
 
-test('proxy /metrics exposes upstream billing and warns once per unknown model', async () => {
-  const fetchImpl = async () => new Response(JSON.stringify({
-    model: 'mystery/model-z',
+test('proxy /metrics uses the injected price table and warns once per unknown model', async () => {
+  const knownModel = 'fixture/qwen';
+  const unknownModel = 'mystery/model-z';
+  const fetchImpl = async (_url, { body }) => new Response(JSON.stringify({
+    model: JSON.parse(body).model,
     usage: { prompt_tokens: 100, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 40 }, cost: 0.002 },
   }), { status: 200, headers: { 'content-type': 'application/json' } });
 
-  const proxy = createProxyServer({ upstreamBaseUrl: 'http://upstream.invalid', fetchImpl, passthrough: true });
+  const optimizer = new UniversalAgentOptimizer({
+    priceTable: createPriceTable({
+      models: { [knownModel]: { label: 'Fixture', provider: 'dashscope', off: { cacheMiss: 1, cacheHit: 0.2, output: 2 } } },
+    }),
+  });
+  const proxy = createProxyServer({
+    optimizer, upstreamBaseUrl: 'http://upstream.invalid', provider: 'dashscope', fetchImpl, passthrough: true,
+  });
   await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${proxy.address().port}`;
 
@@ -118,20 +128,20 @@ test('proxy /metrics exposes upstream billing and warns once per unknown model',
     return origWrite.call(process.stderr, chunk, ...rest);
   };
   try {
-    for (let i = 0; i < 2; i += 1) {
+    for (const model of [knownModel, unknownModel, unknownModel]) {
       const res = await fetch(`${base}/v1/chat/completions`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model: 'mystery/model-z', messages: [{ role: 'user', content: 'hi' }] }),
+        body: JSON.stringify({ model, messages: [{ role: 'user', content: 'hi' }] }),
       });
       assert.equal(res.status, 200);
       await res.text();
     }
     const { billing } = await (await fetch(`${base}/metrics`)).json();
     assert.deepEqual(billing, {
-      requests: 2, successfulResponses: 2, usageMissingResponses: 0, upstreamAttempts: 2, upstreamRetries: 0,
-      promptTokens: 200, completionTokens: 20, cachedTokens: 80, cacheWriteTokens: 0, cacheReadReports: 2,
-      cost: 0.004, costReports: 2,
+      requests: 3, successfulResponses: 3, usageMissingResponses: 0, upstreamAttempts: 3, upstreamRetries: 0,
+      promptTokens: 300, completionTokens: 30, cachedTokens: 120, cacheWriteTokens: 0, cacheReadReports: 3,
+      cost: 0.006, costReports: 3,
     });
     assert.equal(warnings.length, 1);
     assert.match(warnings[0], /mystery\/model-z/);
