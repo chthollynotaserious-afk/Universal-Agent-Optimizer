@@ -101,7 +101,97 @@ export interface AgentMessage {
   [key: string]: unknown;
 }
 
+export interface TaskSignals {
+  type: string;
+  inputChars: number;
+  requiresTools: boolean;
+  requiresHistory: boolean;
+  hasMedia: boolean;
+  hasFiles: boolean;
+  hasLinks: boolean;
+  sensitive: boolean;
+  urgent?: boolean;
+  fallback?: boolean;
+}
+
+export interface TaskSuggestion { path: 'light' | 'full'; reason: string }
+export interface WakeDecision extends Record<string, unknown> {
+  allow: boolean;
+  reason: string;
+  suggestion?: TaskSuggestion;
+}
+export function recommendTaskPath(task?: Partial<TaskSignals>, config?: { maxInputChars?: number }): TaskSuggestion;
+
+export interface TaskOutcome {
+  status: 'completed' | 'silent' | 'failed' | 'undelivered' | 'unknown';
+  fallback?: boolean;
+  latencyMs?: number;
+}
+export interface TaskResult extends TaskOutcome { taskId: string; agentId?: string; ts?: number }
+export interface AccountDebit { provider: string; currency: string; amount: number }
+export interface TaskQuery {
+  since?: number;
+  until?: number;
+  agentId?: string;
+  taskId?: string;
+  accountDebits?: AccountDebit[];
+}
+export interface TaskCosts {
+  currency: string;
+  steps: number;
+  pricedSteps: number;
+  missingSteps: number;
+  coverage: number | null;
+  upstream: number;
+  estimated: number;
+  overhead: number;
+  knownCost: number;
+  totalCost: number | null;
+}
+export interface TaskReport {
+  tasks: number;
+  unmeteredTasks: number;
+  evictedTasks: number;
+  steps: number;
+  acceptedSteps: number;
+  rejectedSteps: number;
+  unknownSteps: number;
+  lightSteps: number;
+  fullSteps: number;
+  fallbacks: number;
+  completed: number;
+  silent: number;
+  failed: number;
+  undelivered: number;
+  unknown: number;
+  latencySamples: number;
+  meanLatencyMs: number | null;
+  successRate: number | null;
+  fallbackRate: number | null;
+  stepsPerCompletion: number | null;
+  costPerCompletion: { currency: string; amount: number } | null;
+  byCurrency: TaskCosts[];
+  byRoute: Array<TaskCosts & { provider: string; model: string }>;
+  reconciliation: Array<AccountDebit & { upstream: number; estimated: number; knownApiCost: number; unexplained: number }>;
+}
+
+export class TaskTracker {
+  constructor(options?: { maxTasks?: number });
+  recordOutcome(result: TaskResult): void;
+  recordStep(options: {
+    taskId: string; agentId?: string; receiptId: string; entry: Partial<LedgerEntry>;
+    status: 'accepted' | 'rejected' | 'unknown'; path?: TaskSuggestion['path']; currency: string; ts?: number;
+  }): void;
+  report(query?: TaskQuery): TaskReport;
+}
+
 export interface PrepareRequestContext {
+  requestId?: string;
+  attemptId?: string | number;
+  retry?: number;
+  step?: number;
+  taskId?: string;
+  taskPath?: TaskSuggestion['path'];
   agentId?: string;
   sessionId?: string;
   conversationKey?: string;
@@ -125,6 +215,14 @@ export interface PrepareRequestContext {
 }
 
 export interface PreparedRequest {
+  agentId: string;
+  provider?: string;
+  model?: string;
+  requestId: string;
+  attemptId: string | number;
+  step: number;
+  taskId?: string;
+  taskPath?: TaskSuggestion['path'];
   sessionId: string;
   conversationKey: string;
   rotated: boolean;
@@ -143,6 +241,11 @@ export interface PreparedRequest {
 }
 
 export interface OptimizerResponse {
+  accepted?: boolean | 'unknown';
+  ok?: boolean;
+  status?: number;
+  error?: unknown;
+  taskOutcome?: TaskOutcome;
   usage?: Record<string, unknown>;
   upstreamProvider?: string;
   observed?: boolean;
@@ -152,6 +255,7 @@ export interface OptimizerResponse {
 }
 
 export interface LedgerEntry {
+  currency: string;
   ts: number;
   agentId: string;
   sessionId: string;
@@ -175,6 +279,7 @@ export interface LedgerEntry {
 }
 
 export interface OptimizerMetrics {
+  tasks: TaskReport;
   ledger: ReturnType<UniversalTokenLedger['summary']>;
   costComparison: ReturnType<CostTracker['report']>;
   cache: ReturnType<CacheTracker['stats']>;
@@ -183,7 +288,9 @@ export interface OptimizerMetrics {
 
 export class UniversalAgentOptimizer {
   constructor(config?: Record<string, unknown>);
-  beforeWake(triggerEvent: Record<string, unknown>): Promise<Record<string, unknown>>;
+  beforeWake(triggerEvent: Record<string, unknown>): Promise<WakeDecision>;
+  recordTaskOutcome(result: TaskResult): void;
+  getTaskReport(query?: TaskQuery): TaskReport;
   prepareRequest(ctx?: PrepareRequestContext): Promise<PreparedRequest>;
   manageToolResult(
     toolCall: Record<string, unknown>,
@@ -192,13 +299,13 @@ export class UniversalAgentOptimizer {
   ): Promise<Record<string, unknown>>;
   retrieveToolResult(
     refId: string,
-    opts?: { startLine?: number; endLine?: number; query?: string }
+    opts?: { startLine?: number; endLine?: number; query?: string; maxChars?: number }
   ): Record<string, unknown> | null;
   afterResponse(
     ctx?: PrepareRequestContext,
     response?: OptimizerResponse,
     prepared?: PreparedRequest | null
-  ): Promise<LedgerEntry>;
+  ): Promise<LedgerEntry | null>;
   optimizeRequest(
     ctx: PrepareRequestContext & {
       invokeUpstream: (preparedPayload: Record<string, unknown>) => Promise<OptimizerResponse>;
@@ -206,7 +313,7 @@ export class UniversalAgentOptimizer {
   ): Promise<{
     response: OptimizerResponse;
     prepared: PreparedRequest;
-    entry: LedgerEntry;
+    entry: LedgerEntry | null;
     telemetry: Record<string, unknown>;
   }>;
   getMetrics(): OptimizerMetrics;
@@ -269,6 +376,7 @@ export function buildUniversalHandoff(
 
 export class SessionLifecycleController {
   constructor(opts?: Record<string, unknown>);
+  peekPendingHandoff(state: Record<string, unknown>): string;
   consumePendingHandoff(state: Record<string, unknown>): string | null;
   rotateIfNeeded(
     key: string,
@@ -278,7 +386,7 @@ export class SessionLifecycleController {
   ): Promise<Record<string, unknown>>;
 }
 
-export const PRIORITY_LEVELS: Record<string, number>;
+export const PRIORITY_LEVELS: Record<string, string>;
 export const DEFAULT_INVOCATION_CONFIG: Record<string, unknown>;
 
 export class InvocationController {
@@ -328,7 +436,7 @@ export class BaseAgentAdapter {
     ctx?: PrepareRequestContext,
     response?: OptimizerResponse,
     prepared?: PreparedRequest | null
-  ): Promise<LedgerEntry>;
+  ): Promise<LedgerEntry | null>;
 }
 
 export class OpenAICompatibleAdapter extends BaseAgentAdapter {
@@ -341,7 +449,7 @@ export class OpenAICompatibleAdapter extends BaseAgentAdapter {
     meta?: Record<string, unknown>,
     response?: Record<string, unknown>,
     prepared?: PreparedRequest | null
-  ): Promise<LedgerEntry>;
+  ): Promise<LedgerEntry | null>;
 }
 
 export class AnthropicAdapter extends BaseAgentAdapter {
@@ -354,14 +462,14 @@ export class AnthropicAdapter extends BaseAgentAdapter {
     meta?: Record<string, unknown>,
     response?: Record<string, unknown>,
     prepared?: PreparedRequest | null
-  ): Promise<LedgerEntry>;
+  ): Promise<LedgerEntry | null>;
 }
 
 export class CustomAgentAdapter extends BaseAgentAdapter {
-  constructor(opts?: { optimizer?: UniversalAgentOptimizer });
-  wrapTurn(
-    ctx: PrepareRequestContext,
-    runner: (prepared: PreparedRequest) => Promise<OptimizerResponse>
+  constructor(opts?: { optimizer?: UniversalAgentOptimizer; agentId?: string });
+  runTurn(
+    ctx: PrepareRequestContext & { triggerEvent?: Record<string, unknown> },
+    runner: (prepared: PreparedRequest, wakeDecision?: WakeDecision) => Promise<OptimizerResponse>
   ): Promise<Record<string, unknown>>;
 }
 
@@ -375,11 +483,9 @@ export class MCPToolAdapter {
 }
 
 export class LangGraphAdapter {
-  constructor(opts?: { optimizer?: UniversalAgentOptimizer });
-  wrapNode(
-    nodeFn: (state: Record<string, unknown>) => Promise<Record<string, unknown>>,
-    meta?: Record<string, unknown>
-  ): (state: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  constructor(opts?: { optimizer?: UniversalAgentOptimizer; agentId?: string });
+  preModelNode(state?: Record<string, unknown>): Promise<Record<string, unknown>>;
+  postModelNode(state?: Record<string, unknown>, result?: OptimizerResponse): Promise<Record<string, unknown>>;
 }
 
 export class NoopStateProvider {
@@ -434,6 +540,7 @@ export class UniversalTokenLedger {
     estimatedPriceCalls: number;
     unknownModelCalls: number;
     unavailableCostCalls: number;
+    foreignCurrencyCalls: number;
     buckets: UsageBuckets;
     inputTokens: number;
     totalTokens: number;

@@ -60,6 +60,8 @@ export class UniversalTokenLedger {
       model, at: ts, table: this.priceTable, provider: accountingProvider(provider, upstreamProvider), accounting: true,
     });
     const buckets = priced.buckets;
+    const code = priced.cost.costSource === 'upstream' ? usage?.currency ?? this.priceTable.currency : this.priceTable.currency;
+    const currency = typeof code === 'string' && /^[A-Za-z]{3}$/.test(code) ? code.toUpperCase() : 'UNKNOWN';
     const safeOverhead = Math.max(0, Number(overheadCost) || 0);
     const entry = {
       ts,
@@ -67,6 +69,7 @@ export class UniversalTokenLedger {
       sessionId,
       conversationKey,
       provider,
+      currency,
       ...(upstreamProvider ? { upstreamProvider } : {}),
       model,
       turn,
@@ -107,6 +110,7 @@ export class UniversalTokenLedger {
     let estimatedPriceCalls = 0;
     let unknownModelCalls = 0;
     let unavailableCostCalls = 0;
+    let foreignCurrencyCalls = 0;
     const byModel = new Map();
 
     for (const e of this.entries) {
@@ -116,8 +120,12 @@ export class UniversalTokenLedger {
       calls += 1;
       if (e.dataSource === 'observed') observedCalls += 1;
       else estimatedCalls += 1;
-      const upstreamCost = e.cost.costSource === 'upstream';
-      const unavailableCost = e.cost.total == null || (!upstreamCost && (e.unknownModel || e.unmatchedProvider));
+      // This legacy summary is denominated in the configured table currency.
+      // Keep foreign charges in their own task-report bucket, never add them here.
+      const foreign = e.currency && e.currency !== this.priceTable.currency;
+      if (foreign) foreignCurrencyCalls++;
+      const upstreamCost = !foreign && e.cost.costSource === 'upstream';
+      const unavailableCost = foreign || e.cost.total == null || (!upstreamCost && (e.unknownModel || e.unmatchedProvider));
       if (upstreamCost) {
         upstreamCostCalls += 1;
         upstreamApiCost += e.cost.total;
@@ -129,11 +137,11 @@ export class UniversalTokenLedger {
       buckets = addBuckets(buckets, e.buckets);
       if (unavailableCost) unavailableCostCalls += 1;
       else apiCost += e.cost.total;
-      overheadCost += e.overheadCost;
+      if (!foreign) overheadCost += e.overheadCost;
 
       const m = byModel.get(e.model) || { model: e.model, calls: 0, cost: 0, inputTokens: 0, outputTokens: 0 };
       m.calls += 1;
-      m.cost += unavailableCost ? e.overheadCost : e.totalCost;
+      if (!foreign) m.cost += unavailableCost ? e.overheadCost : e.totalCost;
       m.inputTokens += inputTokensOf(e.buckets);
       m.outputTokens += e.buckets.output + e.buckets.reasoning;
       byModel.set(e.model, m);
@@ -151,6 +159,7 @@ export class UniversalTokenLedger {
       estimatedPriceCalls,
       unknownModelCalls,
       unavailableCostCalls,
+      foreignCurrencyCalls,
       buckets,
       inputTokens,
       totalTokens,

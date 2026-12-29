@@ -18,6 +18,8 @@ import { resolveModelProfile } from './model-profile.js';
 import { extractCacheUsage, resolveCacheGuards } from './cache-guard.js';
 import { SessionLifecycleController } from './session-lifecycle.js';
 import { InvocationController } from './invocation-controller.js';
+import { recommendTaskPath } from './task-advice.js';
+import { TaskTracker } from '../observability/task-tracker.js';
 import { ToolGovernance } from './tool-governance.js';
 import { evaluateUniversalDedup, commitUniversalDedupState } from './static-context-dedup.js';
 import { ToolResultRetentionStore } from './tool-output-retention.js';
@@ -27,6 +29,18 @@ import { UniversalTokenLedger } from '../observability/token-ledger.js';
 import { CostTracker } from '../observability/cost-tracker.js';
 import { CacheTracker } from '../observability/cache-tracker.js';
 import { AuditLog } from '../observability/audit-log.js';
+
+function receiptStatus(response, prior, hasUsage) {
+  if (prior === 'accepted') return prior;
+  if (response.error || response.ok === false || response.status >= 400 || response.accepted === false) {
+    return 'rejected';
+  }
+  if (response.accepted === 'unknown') return 'unknown';
+  if (response.accepted === true || response.ok === true) return 'accepted';
+  // Legacy callbacks only provide usage. Late usage alone cannot override
+  // an explicit rejection or an unresolved delivery.
+  return prior ?? (hasUsage ? 'accepted' : 'unknown');
+}
 
 export class UniversalAgentOptimizer {
   constructor(config = {}) {
@@ -76,6 +90,10 @@ export class UniversalAgentOptimizer {
     // Runtime per-conversation state
     this.globalState = { sessions: {}, sessionHistory: {} };
     this.conversationStates = new Map();
+    this.taskTracker = config.taskTracker || new TaskTracker(config.taskTracking);
+    this.receipts = new Map();
+    this.receiptLimit = config.receiptLimit ?? 10000;
+    if (!Number.isSafeInteger(this.receiptLimit) || this.receiptLimit < 1) throw new RangeError('Invalid receiptLimit');
   }
 
   _getConversationState(key, initialSessionId = null) {
@@ -83,6 +101,8 @@ export class UniversalAgentOptimizer {
     if (!st) {
       st = {
         sessionTurns: 0,
+        sequence: 0,
+        lastCommitted: 0,
         lastActionAt: 0,
         staticContextState: null,
         pendingHandoff: null,
@@ -104,30 +124,57 @@ export class UniversalAgentOptimizer {
   }
 
   async beforeWake(triggerEvent) {
-    return await this.invocation.evaluateWake(triggerEvent);
+    const decision = await this.invocation.evaluateWake(triggerEvent);
+    const advice = this.config.taskAdvice;
+    if (!decision.allow || !['shadow', 'advisory'].includes(advice?.mode)) return decision;
+    const suggestion = triggerEvent?.priority === 'urgent' || triggerEvent?.urgent === true
+      ? { path: 'full', reason: 'urgent' }
+      : recommendTaskPath(triggerEvent?.task, advice);
+    this.auditLog.log('task_advice', advice.mode, suggestion);
+    return advice.mode === 'shadow' ? decision : { ...decision, suggestion };
   }
 
   async prepareRequest(ctx = {}) {
+    if (ctx.taskId != null && (typeof ctx.taskId !== 'string' || !ctx.taskId.trim())) {
+      throw new TypeError('A non-empty taskId is required');
+    }
     const key = String(ctx.conversationKey || ctx.sessionId || 'default');
     const st = this._getConversationState(key, ctx.sessionId || `sess_${key}`);
-    const now = Number(ctx.now) || Date.now();
+    const now = ctx.now ?? Date.now();
 
     // 1. Check transactional session rotation (Opt-1)
-    const rotation = await this.lifecycle.rotateIfNeeded(key, st, this.globalState, {
-      currentInputTokens: ctx.currentInputTokens ?? st.lastInputTokens,
-      now,
-      onBeforeRotate: ctx.onBeforeRotate,
-      verifyPersistence: ctx.verifyPersistence,
-      verifyRecovery: ctx.verifyRecovery,
-      agentName: ctx.agentId || 'Assistant',
-    });
+    // A retry still needs the preceding handoff, even if the host repeats
+    // the previous session's high input-token count.
+    // Concurrent preparations wait for verification or rollback before reading
+    // the new session and its handoff.
+    while (st.rotating) await st.rotating;
+    let rotation = { rotated: false, rolledBack: false };
+    if (!st.pendingHandoff?.summary) {
+      st.rotating = this.lifecycle.rotateIfNeeded(key, st, this.globalState, {
+        currentInputTokens: ctx.currentInputTokens ?? st.lastInputTokens,
+        now,
+        onBeforeRotate: ctx.onBeforeRotate,
+        verifyPersistence: ctx.verifyPersistence,
+        verifyRecovery: ctx.verifyRecovery,
+        agentName: ctx.agentId || 'Assistant',
+      });
+      try {
+        rotation = await st.rotating;
+      } finally {
+        st.rotating = null;
+      }
+    }
 
-    if (rotation.rotated) { st.observedInputTokens = 0; st.cacheHitForRatio = 0; st.observedCacheHitTokens = 0; st.cacheFrozen = false; } // new prefix: restart observation
+    if (rotation.rotated) {
+      st.observedInputTokens = st.cacheHitForRatio = st.observedCacheHitTokens = st.lastInputTokens = 0;
+      st.cacheFrozen = false;
+    }
 
     const activeSessionId = this.globalState.sessions[key] || ctx.sessionId || `sess_${key}`;
     this.globalState.sessions[key] = activeSessionId;
 
-    const handoffText = this.lifecycle.consumePendingHandoff(st);
+    const handoffText = this.lifecycle.peekPendingHandoff?.(st) ?? (st.pendingHandoff?.summary || '');
+    const sequence = ++st.sequence;
 
     // 2. Govern Tool Schemas (Opt-2)
     const toolDecision = this.toolGovernance.govern({
@@ -264,6 +311,15 @@ export class UniversalAgentOptimizer {
       sessionId: activeSessionId,
       conversationKey: key,
       rotated: rotation.rotated,
+      agentId: ctx.agentId || 'default',
+      provider: ctx.provider,
+      model: ctx.model,
+      taskId: ctx.taskId,
+      taskPath: ctx.taskPath,
+      requestId: ctx.requestId ?? crypto.randomUUID(),
+      attemptId: ctx.attemptId ?? ctx.retry ?? 0,
+      step: ctx.step ?? 1,
+      _sequence: sequence,
       rolledBack: rotation.rolledBack,
       handoffText,
       staticText: dedup.staticText,
@@ -294,53 +350,95 @@ export class UniversalAgentOptimizer {
     return this.retentionStore.retrieve(refId, opts);
   }
 
+  recordTaskOutcome(outcome) {
+    this.taskTracker.recordOutcome(outcome);
+  }
+
+  getTaskReport(options) {
+    return this.taskTracker.report(options);
+  }
+
   async afterResponse(ctx = {}, response = {}, prepared = null) {
-    const key = String(ctx.conversationKey || ctx.sessionId || 'default');
+    if (ctx.requestId != null && prepared?.requestId != null && prepared.requestId !== ctx.requestId) {
+      throw new Error('Request ID does not match the preparation');
+    }
+    const key = String(prepared?.conversationKey ?? ctx.conversationKey ?? ctx.sessionId ?? 'default');
     const st = this._getConversationState(key, ctx.sessionId);
-    const now = Number(ctx.now) || Date.now();
+    const now = ctx.now ?? Date.now();
+    const sessionId = prepared?.sessionId ?? this.globalState.sessions[key] ?? ctx.sessionId ?? 'default';
+    const agentId = prepared?.agentId ?? ctx.agentId ?? 'default';
+    const taskId = prepared?.taskId ?? ctx.taskId;
+    const step = ctx.step ?? prepared?.step ?? 1;
+    const attemptId = ctx.attemptId ?? ctx.retry ?? prepared?.attemptId ?? 0;
+    const requestId = prepared?.requestId ?? ctx.requestId;
+    const receiptId = JSON.stringify([agentId, key, sessionId, requestId ?? crypto.randomUUID(), attemptId, step]);
+    const prior = this.receipts.get(receiptId);
+    const hasUsage = hasUsageReport(response.usage);
+    const status = receiptStatus(response, prior?.status, hasUsage);
+    const accepted = status === 'accepted';
+    const current = (!prepared || sessionId === this.globalState.sessions[key])
+      && (prepared?._sequence == null || prepared._sequence >= st.lastCommitted);
+    const commit = accepted && current && prior?.status !== 'accepted'
+      && (prepared?._sequence == null || prepared._sequence > st.lastCommitted);
+    // Acknowledgement and usage can arrive separately, in either order.
+    // A duplicate must not change cache statistics, the turn count or the bill.
+    const bill = hasUsage && !prior?.entry;
+    if (prior && !bill && !commit && prior.status === status) return prior.entry;
 
-    st.sessionTurns += 1;
-    st.lastActionAt = now;
-    if (Array.isArray(ctx.messages)) {
-      st.recentMessages = ctx.messages.slice(-10);
-    }
-
-    if (prepared?._pendingDedupCommit) {
-      st.staticContextState = commitUniversalDedupState(
-        st.staticContextState,
-        prepared._pendingDedupCommit,
-        now
-      );
-    }
-
-    const model = ctx.model ?? null;
+    const model = ctx.model ?? prepared?.model ?? null;
+    const provider = ctx.provider ?? prepared?.provider ?? null;
     const reportedProvider = response.upstreamProvider ?? response.provider;
     const upstreamProvider = typeof reportedProvider === 'string' ? reportedProvider.trim() : null;
-    const observed = response.observed ?? hasUsageReport(response.usage);
-    const entry = this.ledger.record({
-      agentId: ctx.agentId || 'default',
-      sessionId: prepared?.sessionId || this.globalState.sessions[key] || ctx.sessionId || 'default',
+    const observed = response.observed ?? hasUsage;
+    const entry = bill ? this.ledger.record({
+      agentId,
+      sessionId,
       conversationKey: key,
-      provider: ctx.provider ?? null,
+      provider,
       upstreamProvider,
       model,
-      turn: st.sessionTurns,
-      step: ctx.step || 1,
+      turn: st.sessionTurns + Number(commit),
+      step,
       usage: response.usage,
       observed,
       overheadCost: response.overheadCost || 0,
       ts: now,
-    });
+    }) : (prior?.entry ?? null);
+    if (requestId != null) {
+      if (!prior && this.receipts.size >= this.receiptLimit) this.receipts.delete(this.receipts.keys().next().value);
+      this.receipts.set(receiptId, { entry, status });
+    }
+    if (commit) {
+      st.sessionTurns++;
+      st.lastActionAt = now;
+      if (prepared?._sequence != null) st.lastCommitted = prepared._sequence;
+      if (Array.isArray(ctx.messages)) st.recentMessages = ctx.messages.slice(-10);
+      if (prepared?.handoffText && st.pendingHandoff && prepared._sequence != null) {
+        this.lifecycle.consumePendingHandoff(st);
+      }
+      if (prepared?._pendingDedupCommit) {
+        st.staticContextState = commitUniversalDedupState(st.staticContextState, prepared._pendingDedupCommit, now);
+      }
+    }
+    if (taskId) {
+      this.taskTracker.recordStep({
+        agentId, taskId, receiptId, status, ts: now, path: ctx.taskPath ?? prepared?.taskPath,
+        entry: entry || { provider, model, overheadCost: response.overheadCost },
+        currency: entry?.currency ?? this.priceTable.currency,
+      });
+      if (response.taskOutcome) this.recordTaskOutcome({ ...response.taskOutcome, agentId, taskId, ts: now });
+    }
 
     // (model, provider) pricing: remember which upstream node answered so the NEXT request is classified on its real price
     // (OpenRouter returns it as top-level provider; Anthropic has none -> skipped).
-    observeProvider(model, upstreamProvider);
+    if (entry && current && accepted && (bill || commit)) {
+      observeProvider(entry.model, entry.upstreamProvider ?? null);
+      st.lastInputTokens = entry.buckets.cacheMiss + entry.buckets.cacheHit + entry.buckets.cacheWrite;
+      st.observedCacheHitTokens += entry.buckets.cacheHit || 0;
+      this._observeCacheHit(st, bill ? response.usage : null, entry);
+    }
 
-    st.lastInputTokens = entry.buckets.cacheMiss + entry.buckets.cacheHit + entry.buckets.cacheWrite;
-    st.observedCacheHitTokens += entry.buckets.cacheHit || 0;
-    this._observeCacheHit(st, response.usage, entry);
-
-    if (response.baselineUsage) {
+    if (bill && response.baselineUsage && (!entry.currency || entry.currency === this.priceTable.currency)) {
       this.costTracker.trackStep({
         sessionId: entry.sessionId,
         model: entry.model,
@@ -380,7 +478,7 @@ export class UniversalAgentOptimizer {
       throw new TypeError('optimizeRequest: invokeUpstream callback is required');
     }
     const prepared = await this.prepareRequest(ctx);
-    const response = await invokeUpstream({
+    const payload = {
       ...ctx,
       sessionId: prepared.sessionId,
       conversationKey: prepared.conversationKey,
@@ -389,7 +487,14 @@ export class UniversalAgentOptimizer {
       staticText: prepared.staticText,
       handoffText: prepared.handoffText,
       prepared,
-    });
+    };
+    let response;
+    try {
+      response = await invokeUpstream(payload);
+    } catch (error) {
+      if (ctx.taskId) await this.afterResponse(ctx, { accepted: 'unknown' }, prepared);
+      throw error;
+    }
     const entry = await this.afterResponse(ctx, response || {}, prepared);
     return {
       response,
@@ -407,6 +512,7 @@ export class UniversalAgentOptimizer {
   getMetrics() {
     return {
       ledger: this.ledger.summary(),
+      tasks: this.getTaskReport(),
       costComparison: this.costTracker.report(),
       cache: this.cacheTracker.stats(),
       profiles: { ...this.profileCounts },

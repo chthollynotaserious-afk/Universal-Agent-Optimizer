@@ -231,6 +231,9 @@ UAO 把这个问题上移到判定层，用当前真正在计费的那张价目�
 
 ## 支持的集成方式与兼容性矩阵
 
+宿主接入前请看[任务回执、前置条件与参考配置](./docs/TASK-ACCOUNTING.zh-CN.md)。
+运行 `node docs/task-example.mjs` 可离线验证拒绝、付费回退和重复回执。
+
 完整各路径状态（`Verified`、`Partial`、`Mock-only`、`Unsupported`、`Planned`）请见 [兼容性矩阵](./docs/COMPATIBILITY.zh-CN.md)。
 
 - **核心 API（`universal-agent-optimizer`）**：框架无关的 Node.js（`>=20.0.0`）ESM 库——全部核心模块已验证。

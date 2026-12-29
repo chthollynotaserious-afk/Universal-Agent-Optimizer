@@ -246,6 +246,9 @@ The proxy `/metrics` endpoint also returns `billing` (`requests`, `promptTokens`
 
 ## Supported Integrations & Compatibility Matrix
 
+For host integrations, see [task receipts, prerequisites and reference settings](./docs/TASK-ACCOUNTING.md).
+Run `node docs/task-example.mjs` offline to check a rejected attempt, a paid fallback and a replayed receipt.
+
 See the full [Compatibility Matrix](./docs/COMPATIBILITY.md) for per-path status (`Verified`, `Partial`, `Mock-only`, `Unsupported`, `Planned`).
 
 - **Core API (`universal-agent-optimizer`)**: Framework-neutral Node.js (`>=20.0.0`) ESM library — all core modules verified.

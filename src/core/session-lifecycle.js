@@ -263,9 +263,13 @@ export class SessionLifecycleController {
     }
   }
 
-  consumePendingHandoff(sessionState) {
+  peekPendingHandoff(sessionState) {
     if (!sessionState?.pendingHandoff?.summary) return '';
-    const out = `${sessionState.pendingHandoff.summary}\n\n`;
+    return `${sessionState.pendingHandoff.summary}\n\n`;
+  }
+
+  consumePendingHandoff(sessionState) {
+    const out = this.peekPendingHandoff(sessionState);
     sessionState.pendingHandoff = null;
     return out;
   }
