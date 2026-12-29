@@ -1,0 +1,163 @@
+{
+  "tokenizer": "js-tiktoken@1.0.21/o200k_base",
+  "nebius": {
+    "sha256": "09c5cdb9765c7ccb8e9ada44d415fb0bda45108f049c7523a6519d68d87b18e8",
+    "input": {
+      "trajectories": 100,
+      "observations": 2299,
+      "characters": 3771461,
+      "tokens": 1010284
+    },
+    "profiles": [
+      {
+        "name": "default",
+        "retention": {},
+        "changed": 0,
+        "base": {
+          "applied": 713,
+          "characters": 2063358,
+          "tokens": 559094,
+          "longer": 0,
+          "moreTokens": 2,
+          "recallChecks": 713
+        },
+        "candidate": {
+          "applied": 713,
+          "characters": 2063358,
+          "tokens": 559094,
+          "longer": 0,
+          "moreTokens": 2,
+          "recallChecks": 715
+        }
+      },
+      {
+        "name": "reference",
+        "retention": {
+          "maxInlineChars": 2000
+        },
+        "changed": 0,
+        "base": {
+          "applied": 798,
+          "characters": 2003150,
+          "tokens": 545975,
+          "longer": 0,
+          "moreTokens": 2,
+          "recallChecks": 798
+        },
+        "candidate": {
+          "applied": 798,
+          "characters": 2003150,
+          "tokens": 545975,
+          "longer": 0,
+          "moreTokens": 2,
+          "recallChecks": 800
+        }
+      },
+      {
+        "name": "lowThreshold",
+        "retention": {
+          "maxInlineChars": 700,
+          "headChars": 350,
+          "tailChars": 250
+        },
+        "changed": 40,
+        "base": {
+          "applied": 1096,
+          "characters": 1411284,
+          "tokens": 395402,
+          "longer": 40,
+          "moreTokens": 32,
+          "recallChecks": 1096
+        },
+        "candidate": {
+          "applied": 1056,
+          "characters": 1407651,
+          "tokens": 394480,
+          "longer": 0,
+          "moreTokens": 13,
+          "recallChecks": 1146
+        }
+      }
+    ]
+  },
+  "sweGym": {
+    "sha256": "62f255ec45b363fba099b112f38969fc6a2e503f9bc76a81809dd8d43a8bc66c",
+    "input": {
+      "trajectories": 100,
+      "observations": 487,
+      "characters": 321823,
+      "tokens": 87912
+    },
+    "profiles": [
+      {
+        "name": "default",
+        "retention": {},
+        "changed": 0,
+        "base": {
+          "applied": 8,
+          "characters": 301086,
+          "tokens": 81895,
+          "longer": 0,
+          "moreTokens": 0,
+          "recallChecks": 8
+        },
+        "candidate": {
+          "applied": 8,
+          "characters": 301086,
+          "tokens": 81895,
+          "longer": 0,
+          "moreTokens": 0,
+          "recallChecks": 14
+        }
+      },
+      {
+        "name": "reference",
+        "retention": {
+          "maxInlineChars": 2000
+        },
+        "changed": 0,
+        "base": {
+          "applied": 27,
+          "characters": 288350,
+          "tokens": 79605,
+          "longer": 0,
+          "moreTokens": 0,
+          "recallChecks": 27
+        },
+        "candidate": {
+          "applied": 27,
+          "characters": 288350,
+          "tokens": 79605,
+          "longer": 0,
+          "moreTokens": 0,
+          "recallChecks": 33
+        }
+      },
+      {
+        "name": "lowThreshold",
+        "retention": {
+          "maxInlineChars": 700,
+          "headChars": 350,
+          "tailChars": 250
+        },
+        "changed": 3,
+        "base": {
+          "applied": 131,
+          "characters": 218502,
+          "tokens": 64537,
+          "longer": 3,
+          "moreTokens": 6,
+          "recallChecks": 131
+        },
+        "candidate": {
+          "applied": 128,
+          "characters": 218277,
+          "tokens": 64400,
+          "longer": 0,
+          "moreTokens": 3,
+          "recallChecks": 138
+        }
+      }
+    ]
+  }
+}

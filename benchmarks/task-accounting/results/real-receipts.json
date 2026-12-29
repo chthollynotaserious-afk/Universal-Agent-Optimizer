@@ -1,0 +1,153 @@
+{
+  "utcStart": "2026-11-25",
+  "utcEndExclusive": "2026-12-02",
+  "excludedAmbiguous": 27,
+  "excludedOtherRoutes": 2413,
+  "excludedNoUsage": 6,
+  "windowAttempts": 12894,
+  "routes": [
+    {
+      "currency": "CNY",
+      "observedTurns": 2703,
+      "labeledDeliveries": 0,
+      "observedDeliveryRate": null,
+      "costPerCompletion": null,
+      "first": {
+        "base": {
+          "calls": 6368,
+          "estimated": 33.00420252
+        },
+        "candidate": {
+          "calls": 6368,
+          "estimated": 33.00420252
+        }
+      },
+      "replayed": {
+        "base": {
+          "calls": 12736,
+          "estimated": 66.00840504
+        },
+        "candidate": {
+          "calls": 6368,
+          "estimated": 33.00420252
+        }
+      },
+      "groups": [
+        {
+          "model": "pro",
+          "tier": "peak",
+          "ratesPerMillion": {
+            "cacheHit": 0.3,
+            "cacheMiss": 9,
+            "cacheWrite": 9,
+            "output": 27
+          },
+          "steps": 4,
+          "tokens": {
+            "cacheHit": 241152,
+            "cacheMiss": 80267,
+            "cacheWrite": 0,
+            "output": 775
+          }
+        },
+        {
+          "model": "standard",
+          "tier": "off",
+          "ratesPerMillion": {
+            "cacheHit": 0.02,
+            "cacheMiss": 1,
+            "cacheWrite": 1,
+            "output": 4
+          },
+          "steps": 5065,
+          "tokens": {
+            "cacheHit": 299460992,
+            "cacheMiss": 10833091,
+            "cacheWrite": 0,
+            "output": 1114755
+          }
+        },
+        {
+          "model": "standard",
+          "tier": "peak",
+          "ratesPerMillion": {
+            "cacheHit": 0.04,
+            "cacheMiss": 2,
+            "cacheWrite": 2,
+            "output": 8
+          },
+          "steps": 1299,
+          "tokens": {
+            "cacheHit": 76807552,
+            "cacheMiss": 2685364,
+            "cacheWrite": 0,
+            "output": 308021
+          }
+        }
+      ]
+    },
+    {
+      "currency": "USD",
+      "observedTurns": 1304,
+      "labeledDeliveries": 0,
+      "observedDeliveryRate": null,
+      "costPerCompletion": null,
+      "first": {
+        "base": {
+          "calls": 4080,
+          "estimated": 2.43525524
+        },
+        "candidate": {
+          "calls": 4080,
+          "estimated": 2.43525524
+        }
+      },
+      "replayed": {
+        "base": {
+          "calls": 8160,
+          "estimated": 4.87051048
+        },
+        "candidate": {
+          "calls": 4080,
+          "estimated": 2.43525524
+        }
+      },
+      "groups": [
+        {
+          "model": "economy",
+          "tier": "off",
+          "ratesPerMillion": {
+            "cacheHit": 0.002,
+            "cacheMiss": 0.12,
+            "cacheWrite": 0.12,
+            "output": 0.48
+          },
+          "steps": 2995,
+          "tokens": {
+            "cacheHit": 212773760,
+            "cacheMiss": 6633345,
+            "cacheWrite": 0,
+            "output": 358829
+          }
+        },
+        {
+          "model": "economy",
+          "tier": "peak",
+          "ratesPerMillion": {
+            "cacheHit": 0.005,
+            "cacheMiss": 0.24,
+            "cacheWrite": 0.24,
+            "output": 0.96
+          },
+          "steps": 1085,
+          "tokens": {
+            "cacheHit": 75415040,
+            "cacheMiss": 2219101,
+            "cacheWrite": 0,
+            "output": 137301
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -7,7 +7,9 @@ node_modules/
 __pycache__/
 *.pyc
 .DS_Store
-tests/benchmark/empirical/results/
+# Keep raw runs private. A4 uses only the historical model names.
+tests/benchmark/empirical/results/*
+!tests/benchmark/empirical/results/real-a4-model-projection.jsonl
 /results/
 
 # Runtime data (local database and sqlite sidecars)

@@ -247,6 +247,7 @@ The proxy `/metrics` endpoint also returns `billing` (`requests`, `promptTokens`
 ## Supported Integrations & Compatibility Matrix
 
 For host integrations, see [task receipts, prerequisites and reference settings](./docs/TASK-ACCOUNTING.md).
+The [real-data replay](./benchmarks/task-accounting/RESULTS.md) covers 10,448 usage receipts and 2,786 tool observations, with results for all three retention settings.
 Run `node docs/task-example.mjs` offline to check a rejected attempt, a paid fallback and a replayed receipt.
 
 See the full [Compatibility Matrix](./docs/COMPATIBILITY.md) for per-path status (`Verified`, `Partial`, `Mock-only`, `Unsupported`, `Planned`).

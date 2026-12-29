@@ -2,6 +2,10 @@
 
 # Cost per completed task
 
+See the [real-data replay and checkable results](../benchmarks/task-accounting/RESULTS.md). The candidate counted 10,448 receipts once after a repeated submission. Neither the default nor the reference setting reduced tool tokens further.
+
+## Synthetic integration example
+
 Run the [offline example](task-example.mjs) from the root of this checkout with Node.js 20 or later. It uses ESM and synthetic data. No keys, model, proxy or extra packages are required.
 
 ```sh
