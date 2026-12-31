@@ -67,7 +67,7 @@ export async function runUninstall(flags = {}, io = { stdout: console.log, stder
     }
   }
 
-  io.stdout(t(lang, '=== Universal Agent Optimizer — Safe Uninstall ===', '=== Universal Agent Optimizer — 安全卸载 ==='));
+  io.stdout(t(lang, '=== Usage-Aware Optimizer — Safe Uninstall ===', '=== Usage-Aware Optimizer — 安全卸载 ==='));
   if (actions.length === 0 && dataPathsToPurge.length === 0) {
     io.stdout(t(lang, 'Nothing to remove. No UAO-owned config or DSH profile specified.', '未发现需要移除的 UAO 自有配置或指定的 DSH Profile。'));
     return { code: 0, removed: [], preserved: [] };

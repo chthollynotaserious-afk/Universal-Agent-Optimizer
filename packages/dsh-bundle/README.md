@@ -2,7 +2,7 @@
 
 # universal-agent-optimizer-dsh
 
-DSH (DeepSeek Harness) Cordis bundle adapter for [Universal Agent Optimizer](../../README.md).
+DSH (DeepSeek Harness) Cordis bundle adapter for [Usage-Aware Optimizer](../../README.md).
 
 ## What this package provides
 

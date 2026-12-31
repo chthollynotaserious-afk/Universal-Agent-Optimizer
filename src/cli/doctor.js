@@ -419,7 +419,7 @@ export async function runDoctor(flags = {}, io = { stdout: console.log, stderr: 
   }
 
   const lines = [
-    t(lang, '=== Universal Agent Optimizer — Diagnostics ===', '=== Universal Agent Optimizer — 环境诊断 ==='),
+    t(lang, '=== Usage-Aware Optimizer — Diagnostics ===', '=== Usage-Aware Optimizer — 环境诊断 ==='),
     t(lang, `Overall status: ${overallStatus}`, `总体状态：${overallStatus}`),
     '',
   ];

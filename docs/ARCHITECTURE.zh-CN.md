@@ -1,8 +1,8 @@
 [English](ARCHITECTURE.md) | [简体中文](ARCHITECTURE.zh-CN.md)
 
-# Universal Agent Optimizer 通用架构设计
+# Usage-Aware Optimizer 通用架构设计
 
-本文档定义 **Universal Agent Optimizer** 从单一项目库向独立、可扩展的通用 Agent Runtime Optimization Middleware 演进的架构规范。
+本文档定义 **Usage-Aware Optimizer** 从单一项目库向独立、可扩展的通用 Agent Runtime Optimization Middleware 演进的架构规范。
 
 ---
 

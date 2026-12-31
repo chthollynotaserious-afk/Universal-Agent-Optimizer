@@ -2,29 +2,34 @@
 
 # Installation & Diagnostics Guide
 
+## Windows users
+
+GitHub Source code is for developers. Lite has no official release yet. If you have a candidate ZIP, extract everything, open 使用说明.html and double-click 首次使用.cmd. You need a local client with an editable API base. Official web and mobile chats cannot connect directly. Keep your key and files out of chat.
+
+## Developers · Windows PowerShell
+
+From the source root with Node 20+, try DeepSeek. Leave the proxy window open.
+
+```powershell
+node .\bin\uao.js setup --mode proxy --provider deepseek --upstream https://api.deepseek.com --yes
+node .\bin\uao.js proxy --port 8787
+```
+
+Back up your client base and set it to `http://127.0.0.1:8787/v1`. Keep the key in your client. Send a message and check changes in billing.upstreamAttempts and successfulResponses at /metrics. /health only indicates readiness. Restore and verify direct access before Ctrl+C. Avoid the unrelated npx uao.
+
+Proxy precedence is flags, then UAO_UPSTREAM_URL, UAO_PROVIDER, UAO_HOST and UAO_PORT, then saved values. File selection uses --config, UAO_CONFIG_PATH or ~/.uao/config.json. Named proxy profiles default to ~/.uao/profiles/NAME.json. Repeat --profile on setup and proxy. Change provider and upstream together. Repeat setup for missing or broken files. Pass the actual --config to doctor and avoid DSH uninstall for proxy profiles.
+
+
 ## 1. Important Package Status Note
 
-- `universal-agent-optimizer` (`2.0.0-alpha.2`) and `universal-agent-optimizer-dsh` (`2.0.0-alpha.2`) are **not yet published** on the public npm registry (`npm view universal-agent-optimizer` returns `E404`).
-- **Do not run `npx uao ...`**: on npm, the unscoped name `uao` belongs to an unrelated `0.0.0` package.
-- Until published to npm, install from a local clone or packed `.tgz` tarballs. Once published, use the package-qualified invocation:
-
-```bash
-npm exec --yes --package=universal-agent-optimizer -- uao --help
-```
+Use this project’s source and avoid the unrelated `npx uao` package. Run commands from a checkout containing the saved configuration fix.
 
 ## 2. Local / Development Installation (Current Pre-Release Path)
 
 ```bash
-git clone https://github.com/chthollynotaserious-afk/Agent-token-optimizer.git
-cd Agent-token-optimizer
+git clone https://github.com/chthollynotaserious-afk/Universal-Agent-Optimizer.git
+cd Universal-Agent-Optimizer
 node bin/uao.js --help
-```
-
-Or install globally from the local directory:
-
-```bash
-npm install --global .
-uao --help
 ```
 
 ## 3. Guided Setup (`uao setup`)
@@ -33,15 +38,15 @@ Run the interactive setup wizard (or pass `--yes` for non-interactive mode):
 
 ```bash
 # Local HTTP proxy mode (safe default bind: 127.0.0.1)
-uao setup --mode proxy --upstream https://api.openai.com --yes
+node bin/uao.js setup --mode proxy --provider deepseek --upstream https://api.deepseek.com --yes
 
 # Preview without writing any files
-uao setup --mode proxy --upstream https://api.openai.com --dry-run
+node bin/uao.js setup --mode proxy --provider deepseek --upstream https://api.deepseek.com --dry-run
 ```
 
 Security defaults:
 - Default proxy bind address is `127.0.0.1` (never `0.0.0.0`).
-- API keys are never written to config files; UAO reads them from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`).
+- The proxy forwards client authentication headers. Keys stay out of proxy config.
 - Existing config files are backed up (`*.uao-backup-*`) before modification.
 
 ## 4. DSH (DeepSeek Harness) Bundle Installation
@@ -50,6 +55,7 @@ Always test in a disposable DSH profile first (never modify your active producti
 
 ```bash
 # 1. Pack core and DSH bundle tarballs
+mkdir -p /tmp/uao-pkg
 npm pack --pack-destination /tmp/uao-pkg
 npm pack ./packages/dsh-bundle --pack-destination /tmp/uao-pkg
 
@@ -66,13 +72,13 @@ Note for pre-publish local testing: because `universal-agent-optimizer` is not y
 
 ```bash
 # Human-readable bilingual output (--lang auto|en|zh-CN)
-uao doctor --lang en
+node bin/uao.js doctor --lang en
 
 # Machine-readable JSON output (language-neutral keys and error codes)
-uao doctor --json
+node bin/uao.js doctor --json
 
 # Verify a specific DSH profile
-uao doctor --profile uao-test
+node bin/uao.js doctor --profile uao-test
 ```
 
 Possible overall statuses: `verified`, `partially_configured`, `unsupported`, `not_installed`.
@@ -81,14 +87,10 @@ Possible overall statuses: `verified`, `partially_configured`, `unsupported`, `n
 
 ```bash
 # Preview removal
-uao uninstall --dry-run
-
-# Remove UAO-created config and/or DSH bundle (preserves ledgers and user-authored files)
-uao uninstall --profile uao-test --yes
-
-# Also purge UAO-generated ledger/backup files (requires explicit second flag)
-uao uninstall --purge-data --confirm-purge --yes
+node bin/uao.js uninstall --dry-run
 ```
+
+Restore the client address first. The command only previews uninstall. DSH `uninstall --profile` affects plugins and should never be used to stop a proxy.
 
 ## 7. Connect Your Agent or IDE (Copy & Paste)
 
@@ -96,13 +98,13 @@ uao uninstall --purge-data --confirm-purge --yes
 
 ```bash
 # Terminal 1: start the proxy (your API key stays in your own client)
-uao proxy --upstream https://api.openai.com --provider openai --port 8787
+node bin/uao.js proxy --port 8787
 
 # Terminal 2: print a ready-to-paste snippet (never written to disk)
-uao print-config --client openai-compatible      # OPENAI_BASE_URL=http://127.0.0.1:8787/v1
-uao print-config --client claude-code --json     # ANTHROPIC_BASE_URL=http://127.0.0.1:8787 (no /v1)
-uao print-config --client cursor                 # Models settings: "Override OpenAI Base URL" (menu location varies by version)
-uao print-config --client generic                # curl example + /health
+node bin/uao.js print-config --client openai-compatible      # OPENAI_BASE_URL=http://127.0.0.1:8787/v1
+node bin/uao.js print-config --client claude-code --json     # ANTHROPIC_BASE_URL=http://127.0.0.1:8787 (no /v1)
+node bin/uao.js print-config --client cursor                 # Models settings: "Override OpenAI Base URL" (menu location varies by version)
+node bin/uao.js print-config --client generic                # curl example + /health
 ```
 
 For Claude Code start the proxy with `--upstream https://api.anthropic.com` (it serves `POST /v1/messages`). `uao setup --mode proxy --client <name>` prints the same snippet; add `--write` to also save it as `client-<name>.snippet.txt` next to the UAO config. Your global agent/IDE config is never modified. Run `uao doctor --check-connectivity` to verify the upstream is reachable and that no shell `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` bypasses the proxy.
@@ -168,14 +170,16 @@ The DeepSeek and BytePlus sample rates cover request-token pricing for the impli
 ### 7.2 DSH bundle
 
 ```bash
-uao setup --mode dsh --profile uao-test --yes
-uao doctor --profile uao-test
+node bin/uao.js setup --mode dsh --profile uao-test --dsh-package /tmp/uao-pkg/universal-agent-optimizer-dsh-2.0.0-alpha.2.tgz --dry-run
+node bin/uao.js doctor --profile uao-test
 ```
 
 ### 7.3 Library (Node.js)
 
+From your consuming project, replace the path with the local checkout.
+
 ```bash
-npm install universal-agent-optimizer   # after npm publication; until then: npm install --global .
+npm install /path/to/Universal-Agent-Optimizer
 ```
 
 ```js

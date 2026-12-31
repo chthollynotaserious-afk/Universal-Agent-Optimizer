@@ -1,5 +1,5 @@
 /**
- * Universal Agent Optimizer Benchmark Runner (Simulated Deterministic Suite)
+ * Usage-Aware Optimizer Benchmark Runner (Simulated Deterministic Suite)
  *
  * Strictly adheres to docs/BENCHMARK.md:
  *   - dataSourceMode = 'simulated' (zero real API credits spent; never mislabeled as empirical)
@@ -354,7 +354,7 @@ export async function runAllBenchmarks() {
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const report = await runAllBenchmarks();
-  console.log('=== Universal Agent Optimizer Benchmark (SIMULATED, ZERO API SPEND) ===');
+  console.log('=== Usage-Aware Optimizer Benchmark (SIMULATED, ZERO API SPEND) ===');
   for (const s of report.scenarios) {
     console.log(
       `${s.id} [${s.model}] ${s.name}: Base=$${s.baseline.cost.toFixed(5)} -> Opt=$${(s.optimized.cost + s.optimized.overheadCost).toFixed(5)} | NetSave=${s.optimized.savingsPct.toFixed(1)}% | TaskOK=${(s.optimized.taskSuccessRate * 100).toFixed(0)}% | Reg=${(s.optimized.regressionRate * 100).toFixed(0)}% | Overhead=${s.optimized.overheadMs.toFixed(2)}ms`

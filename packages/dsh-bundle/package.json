@@ -1,7 +1,7 @@
 {
   "name": "universal-agent-optimizer-dsh",
   "version": "2.0.0-alpha.2",
-  "description": "DSH (DeepSeek Harness) bundle adapter for Universal Agent Optimizer. | 面向 DeepSeek Harness (DSH) 的 Universal Agent Optimizer 适配包。",
+  "description": "DSH (DeepSeek Harness) bundle adapter for Usage-Aware Optimizer. | 面向 DeepSeek Harness (DSH) 的 Usage-Aware Optimizer 适配包。",
   "type": "module",
   "main": "./src/index.js",
   "types": "./types/index.d.ts",

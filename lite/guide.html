@@ -1,0 +1,26 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UAO Lite · 首次使用</title>
+<style>
+body{font:17px/1.65 "Microsoft YaHei",sans-serif;background:#f2f6fa;color:#112d46;max-width:900px;margin:auto;padding:3vw}
+h1{font-size:2em;margin:0}h2{font-size:1.15em;margin:0 0 .4em}b,small{color:#00665d}
+section,aside{background:white;border-radius:16px;padding:18px;margin:12px 0}
+article{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}article section{margin:0}
+aside{background:#123755;color:white;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-around}
+code{background:#e0f3ef;color:#03594e;padding:3px 6px;overflow-wrap:anywhere}p{margin:.35em 0}
+</style>
+<small>UAO LITE　 /　 WINDOWS x64　 ·　 本地候选版</small>
+<h1>先看客户端能不能改地址</h1>
+<p>同一台电脑上的客户端能设置 OpenAI 兼容的 Chat Completions API 地址？可以继续。只有 DeepSeek 官网或官方手机聊天？这里用不了。远程机器人、容器和 WSL 需另查网络。</p>
+<aside><span>① 本机客户端</span>→<span>② UAO · 127.0.0.1</span>→<span>③ 你选的 API 服务</span></aside>
+<article>
+<section><h2>01　双击「首次使用.cmd」</h2>先完整解压到可写目录。保存客户端原地址，选 1 对应 DeepSeek，按回车用默认端口。核对上游后输入 y。<b>密钥留在客户端。</b>自定义地址只填信任的服务，它将收到密钥和消息。</section>
+<section><h2>02　双击「启动优化.cmd」</h2>保留窗口。在客户端服务商设置里找 API 地址或 Base URL。以窗口显示为准。<p>原值　<code>https://api.deepseek.com</code></p><p>改为　<code>http://127.0.0.1:8787/v1</code></p>若客户端自动补 /v1，则去掉末尾 /v1。</section>
+<section><h2>03　确认请求经过代理</h2>先点「查看节省情况」，再用客户端发一句测试（可能计费），等回复后再看。<b>收到请求和上游成功都增加</b>，并且客户端收到正常回复，才能确认。启动成功或健康检查都不算。</section>
+<section><h2>04　还原后再停</h2>「恢复原配置」只显示步骤。手动填回原地址并保存，发消息确认能直连且代理计数不再增长。再点「停止优化」并输入 y。下次可直接启动，重新改址。</section>
+</article>
+<section><h2>常见情况</h2>
+<p><b>收到为 0</b>　核对客户端是否保存、是否需要重启。最终路径应为 /v1/chat/completions。仅支持 Responses 或必须用 HTTPS 本地地址的客户端不适用。</p>
+<p><b>有请求但失败</b>　401 检查客户端密钥，404 检查路径和模型，429 查看服务商额度与限速。流式消息需等传输结束再看统计。</p>
+<p><b>端口占用</b>　先找已有启动窗口，别结束陌生程序。可在首次使用时换端口并重新填写客户端地址。意外关窗后先重启或恢复原地址。</p>
+<p><b>费用</b>　只统计本次运行，上游可能省略用量。缓存、价格与任务差异都会影响账单，无法仅靠 token 数推算节省金额。</p>
+<p>不改系统代理，不设自启。不要上传目录或密钥。GitHub Source code 是开发源码，不能代替本包。</p></section></html>

@@ -2,29 +2,34 @@
 
 # 安装与诊断指南
 
+## Windows 普通用户
+
+GitHub 的 Source code 是开发源码。Lite 便携版尚未正式发布。已有候选包请完整解压，先看「使用说明.html」，再双击「首次使用.cmd」。仅适合能修改 API 地址的本机客户端，网页和官方手机聊天无法直接接入。无需把密钥或文件发给模型。
+
+## 开发者 · Windows PowerShell
+
+在源码根目录运行，需 Node 20+。以 DeepSeek 为例，保留代理窗口。
+
+```powershell
+node .\bin\uao.js setup --mode proxy --provider deepseek --upstream https://api.deepseek.com --yes
+node .\bin\uao.js proxy --port 8787
+```
+
+备份原地址，改为 `http://127.0.0.1:8787/v1`。密钥留在客户端。发一条消息后对照 /metrics 的 billing.upstreamAttempts 与 successfulResponses 增量，/health 仅说明服务存活。恢复原地址确认直连后再 Ctrl+C。不要运行同名的 npx uao。
+
+代理优先读取参数，其次为 UAO_UPSTREAM_URL、UAO_PROVIDER、UAO_HOST、UAO_PORT，最后读取保存值。配置文件依次取 --config、UAO_CONFIG_PATH、~/.uao/config.json。代理命名配置默认用 ~/.uao/profiles/名称.json，setup 和 proxy 要传相同的 --profile。切换服务时同时指定上游和 provider。缺失或损坏请重跑 setup。诊断指定实际 --config，勿用 DSH 的卸载命令移除代理配置。
+
+
 ## 1. 包发布状态重要说明
 
-- `universal-agent-optimizer`（`2.0.0-alpha.2`）与 `universal-agent-optimizer-dsh`（`2.0.0-alpha.2`）**尚未发布**到公共 npm registry（`npm view universal-agent-optimizer` 返回 `E404`）。
-- **请勿执行 `npx uao ...`**：npm 上名为 `uao` 的包是另一个无关的 `0.0.0` 包。
-- 在正式发布到 npm 之前，请通过本地仓库或打包 `.tgz` 安装；发布后请使用显式指定包名的调用方式：
-
-```bash
-npm exec --yes --package=universal-agent-optimizer -- uao --help
-```
+使用当前项目源码，避免运行同名无关包 `npx uao`。以下命令均在仓库根目录执行。请确认所用版本含配置读取修复。
 
 ## 2. 本地 / 开发环境安装（当前预发布可用路径）
 
 ```bash
-git clone https://github.com/chthollynotaserious-afk/Agent-token-optimizer.git
-cd Agent-token-optimizer
+git clone https://github.com/chthollynotaserious-afk/Universal-Agent-Optimizer.git
+cd Universal-Agent-Optimizer
 node bin/uao.js --help
-```
-
-或从本地目录全局安装：
-
-```bash
-npm install --global .
-uao --help
 ```
 
 ## 3. 交互式安装向导（`uao setup`）
@@ -33,15 +38,15 @@ uao --help
 
 ```bash
 # 本地 HTTP 代理模式（默认安全监听地址：127.0.0.1）
-uao setup --mode proxy --upstream https://api.openai.com --yes
+node bin/uao.js setup --mode proxy --provider deepseek --upstream https://api.deepseek.com --yes
 
 # 仅预览变更，不写入任何文件
-uao setup --mode proxy --upstream https://api.openai.com --dry-run
+node bin/uao.js setup --mode proxy --provider deepseek --upstream https://api.deepseek.com --dry-run
 ```
 
 安全默认值：
 - 代理默认绑定 `127.0.0.1`（绝不默认绑定 `0.0.0.0`）。
-- API Key 绝不写入配置文件，仅通过环境变量读取（`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`DEEPSEEK_API_KEY`）。
+- 代理转发原客户端认证头，密钥不写入代理配置。
 - 修改任何已有配置文件前都会先创建备份（`*.uao-backup-*`）。
 
 ## 4. DSH（DeepSeek Harness）Bundle 安装
@@ -50,6 +55,7 @@ uao setup --mode proxy --upstream https://api.openai.com --dry-run
 
 ```bash
 # 1. 打包核心包与 DSH Bundle
+mkdir -p /tmp/uao-pkg
 npm pack --pack-destination /tmp/uao-pkg
 npm pack ./packages/dsh-bundle --pack-destination /tmp/uao-pkg
 
@@ -66,13 +72,13 @@ dsh --profile uao-test --dump-config
 
 ```bash
 # 人类可读双语输出（--lang auto|en|zh-CN）
-uao doctor --lang zh-CN
+node bin/uao.js doctor --lang zh-CN
 
 # 机器可读 JSON 输出（Key 与错误码语言无关）
-uao doctor --json
+node bin/uao.js doctor --json
 
 # 检查指定 DSH Profile
-uao doctor --profile uao-test
+node bin/uao.js doctor --profile uao-test
 ```
 
 可能的总体状态：`verified`、`partially_configured`、`unsupported`、`not_installed`。
@@ -81,14 +87,10 @@ uao doctor --profile uao-test
 
 ```bash
 # 预览卸载内容
-uao uninstall --dry-run
-
-# 移除 UAO 创建的配置与/或 DSH Bundle（默认保留 Ledger 与用户自建文件）
-uao uninstall --profile uao-test --yes
-
-# 如需一并清理 UAO 生成的 Ledger/备份文件，必须显式传入二次确认参数
-uao uninstall --purge-data --confirm-purge --yes
+node bin/uao.js uninstall --dry-run
 ```
+
+代理用户先恢复客户端原地址。以上命令仅预览卸载。DSH 的 `uninstall --profile` 会操作插件，切勿把它当成停止本地代理的命令。
 
 ## 7. 接入你的 Agent 或 IDE（可直接复制）
 
@@ -96,13 +98,13 @@ uao uninstall --purge-data --confirm-purge --yes
 
 ```bash
 # 终端 1：启动代理（API Key 仍留在你自己的客户端里）
-uao proxy --upstream https://api.openai.com --provider openai --port 8787
+node bin/uao.js proxy --port 8787
 
 # 终端 2：打印可直接粘贴的片段（不落盘）
-uao print-config --client openai-compatible      # OPENAI_BASE_URL=http://127.0.0.1:8787/v1
-uao print-config --client claude-code --json     # ANTHROPIC_BASE_URL=http://127.0.0.1:8787（不带 /v1）
-uao print-config --client cursor                 # Models settings: "Override OpenAI Base URL" (menu location varies by version)
-uao print-config --client generic                # curl 示例 + /health
+node bin/uao.js print-config --client openai-compatible      # OPENAI_BASE_URL=http://127.0.0.1:8787/v1
+node bin/uao.js print-config --client claude-code --json     # ANTHROPIC_BASE_URL=http://127.0.0.1:8787（不带 /v1）
+node bin/uao.js print-config --client cursor                 # Models settings: "Override OpenAI Base URL" (menu location varies by version)
+node bin/uao.js print-config --client generic                # curl 示例 + /health
 ```
 
 Claude Code 需用 `--upstream https://api.anthropic.com` 启动代理（对应 `POST /v1/messages`）。`uao setup --mode proxy --client <name>` 会打印同样的片段；加 `--write` 才会另存为 UAO 配置同目录下的 `client-<name>.snippet.txt`。绝不修改你的全局 Agent/IDE 配置。运行 `uao doctor --check-connectivity` 可检查上游是否可达，以及 shell 里的 `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` 是否绕过了代理。
@@ -118,14 +120,16 @@ BytePlus 和 DashScope 的 Chat Completions 模型支持时，客户端可同时
 ### 7.2 DSH Bundle
 
 ```bash
-uao setup --mode dsh --profile uao-test --yes
-uao doctor --profile uao-test
+node bin/uao.js setup --mode dsh --profile uao-test --dsh-package /tmp/uao-pkg/universal-agent-optimizer-dsh-2.0.0-alpha.2.tgz --dry-run
+node bin/uao.js doctor --profile uao-test
 ```
 
 ### 7.3 代码库（Node.js）
 
+在使用该库的项目目录执行，将示例路径替换为实际源码目录。
+
 ```bash
-npm install universal-agent-optimizer   # 发布到 npm 之后；此前请用：npm install --global .
+npm install /path/to/Universal-Agent-Optimizer
 ```
 
 ```js

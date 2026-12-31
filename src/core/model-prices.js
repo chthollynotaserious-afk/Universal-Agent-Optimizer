@@ -1,7 +1,7 @@
 /**
  * Multi-provider model pricing & usage normalization table.
  * Supports DeepSeek (peak/off-peak), OpenAI, Anthropic, Google Gemini, and Local LLMs,
- * while maintaining full compatibility with legacy Denia token-ledger & tool-cost-attribution callers.
+ * while maintaining full compatibility with legacy token-ledger & tool-cost-attribution callers.
  */
 
 import { readFileSync } from 'node:fs';
@@ -107,7 +107,7 @@ export const DEFAULT_PRICE_TABLE = {
 };
 
 /**
- * Legacy CNY price table compatible with original Denia DeepSeek off-peak/peak schedule (00:00-08:00 off-peak, else 2x).
+ * Legacy CNY price table compatible with original DeepSeek off-peak/peak schedule (00:00-08:00 off-peak, else 2x).
  */
 export const LEGACY_CNY_PRICE_TABLE = {
   version: '2026-11-11-cny-legacy',

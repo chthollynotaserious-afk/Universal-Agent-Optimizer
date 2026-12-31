@@ -3,7 +3,7 @@
 # Competitor Technical Audit
 
 - **Audit Date:** `2026-11-14`
-- **Objective:** Evaluate 5 core ecosystem/competitor projects (plus `rtk-ai/rtk` as CLI ecosystem reference) for architecture boundaries, license compatibility, and overlap with **Universal Agent Optimizer** (formerly `agent-token-optimizer (v1)`), preventing duplicated engineering and defining build-vs-integrate boundaries.
+- **Objective:** Evaluate 5 core ecosystem/competitor projects (plus `rtk-ai/rtk` as CLI ecosystem reference) for architecture boundaries, license compatibility, and overlap with **Usage-Aware Optimizer** (formerly `agent-token-optimizer (v1)`), preventing duplicated engineering and defining build-vs-integrate boundaries.
 - **Evidence Tagging Convention:**
   - `[Verified Public Info]`: Derived from public GitHub repo metadata, official documentation, or public technical summaries.
   - `[Architectural Assessment]`: Engineering compatibility and differentiation analysis based on public architecture (never claimed as live benchmark results unless installed and run locally).
@@ -79,7 +79,7 @@
         │
         ▼
 ┌──────────────────────────────────────────────────────────────────────┐
-│  Universal Agent Optimizer (Runtime Lifecycle & Cache Economics)     │
+│  Usage-Aware Optimizer    (Runtime Lifecycle & Cache Economics)     │
 │  1. Autonomous Invocation Controller (Opt-4: Pre-request wake gate)  │
 │  2. Session Lifecycle Engine (Opt-1: Transactional rotation + flush) │
 │  3. Static/Dynamic Dedup & Cache Economics (Opt-3: Prefix net ROI)   │

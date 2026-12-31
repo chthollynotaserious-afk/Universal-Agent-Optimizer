@@ -2,7 +2,7 @@
 
 # universal-agent-optimizer-dsh
 
-面向 [Universal Agent Optimizer](../../README.zh-CN.md) 的 DSH（DeepSeek Harness）Cordis Bundle 适配包。
+面向 [Usage-Aware Optimizer](../../README.zh-CN.md) 的 DSH（DeepSeek Harness）Cordis Bundle 适配包。
 
 ## 本包提供的内容
 

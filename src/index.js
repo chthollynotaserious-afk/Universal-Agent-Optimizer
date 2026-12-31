@@ -1,5 +1,5 @@
 /**
- * Universal Agent Optimizer - Main Public Entry Point
+ * Usage-Aware Optimizer - Main Public Entry Point
  */
 
 export { UniversalAgentOptimizer } from './core/optimizer.js';

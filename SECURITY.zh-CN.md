@@ -6,7 +6,7 @@
 
 | 版本 | 支持状态 | 说明 |
 | --- | --- | --- |
-| `2.0.0-alpha.x`（Universal Agent Optimizer） | :white_check_mark: | 当前活跃开发版本（`main`） |
+| `2.0.0-alpha.x`（Usage-Aware Optimizer） | :white_check_mark: | 当前活跃开发版本（`main`） |
 | `1.x`（旧版 `Opt-1 ~ Opt-5` 模块） | :white_check_mark: | 保持兼容垫片与安全回归修复 |
 | `< 1.0` | :x: | 已停止维护的早期快照版本 |
 

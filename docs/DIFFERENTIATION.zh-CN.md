@@ -2,7 +2,7 @@
 
 # 核心差异化定位与集成策略（Differentiation Strategy）
 
-- **产品定位**：**Universal Agent Optimizer** — *An open-source optimization middleware for long-running AI agents.*
+- **产品定位**：**Usage-Aware Optimizer** — *An open-source optimization middleware for long-running AI agents.*
 - **核心原则**：不以“字符压缩率”为目标，而以 **真实 API 净成本下降（Net Savings）+ 任务质量零退化（Zero Quality Regression）+ 确定性上下文治理** 为核心价值。
 
 ---

@@ -21,7 +21,7 @@ import { InvocationController } from './invocation-controller.js';
 import { ToolGovernance } from './tool-governance.js';
 import { evaluateUniversalDedup, commitUniversalDedupState } from './static-context-dedup.js';
 import { ToolResultRetentionStore } from './tool-output-retention.js';
-import { NoopStateProvider } from '../plugins/state-provider.js';
+import { NoopStateProvider } from '../plugins/noop-state.js';
 import { SingleCompressorCoordinator } from '../plugins/compression.js';
 import { UniversalTokenLedger } from '../observability/token-ledger.js';
 import { CostTracker } from '../observability/cost-tracker.js';
