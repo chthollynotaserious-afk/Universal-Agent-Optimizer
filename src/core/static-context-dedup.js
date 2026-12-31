@@ -18,6 +18,25 @@ function sha256(text) {
   return crypto.createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex');
 }
 
+function prepareItems(items) {
+  if (!Array.isArray(items)) return [];
+  // A retraction takes precedence over stale copies in the same batch.
+  // Strip the body even when no session exists to track deduplication.
+  const removed = new Set();
+  for (const item of items) {
+    if (item?.retracted === true && item.id != null) removed.add(String(item.id));
+  }
+  const result = [];
+  for (const item of items) {
+    if (item?.retracted === true) {
+      if (item.id != null) result.push({ id: item.id, retracted: true });
+    } else if (item?.id == null || !removed.has(String(item.id))) {
+      result.push(item);
+    }
+  }
+  return result;
+}
+
 export function evaluateUniversalDedup({
   sessionId,
   staticText = '',
@@ -28,12 +47,13 @@ export function evaluateUniversalDedup({
   config = {},
 } = {}) {
   const cfg = { ...DEFAULT_UNIVERSAL_DEDUP_CONFIG, ...config };
+  const itemList = prepareItems(items);
   if (!sessionId) {
     return {
       canOmitStatic: false,
       staticText,
       emittedSubBlocks: { ...subBlocks },
-      emittedItems: items,
+      emittedItems: itemList,
       pendingCommit: null,
     };
   }
@@ -60,18 +80,25 @@ export function evaluateUniversalDedup({
     }
   }
 
-  const prevIds = new Set(Array.isArray(prevState?.injectedItemIds) ? prevState.injectedItemIds.map(String) : []);
-  const itemList = Array.isArray(items) ? items : [];
-  const emittedItems = canOmitStatic
-    ? itemList.filter((it) => !prevIds.has(String(it.id)))
-    : itemList;
-
-  const nextItemIds = Array.from(
-    new Set([
-      ...(canOmitStatic ? prevIds : []),
-      ...itemList.map((it) => String(it.id)),
-    ])
-  ).slice(-cfg.maxTrackedItemIds);
+  // Preserve ID-only semantics for immutable items. A revision or tombstone
+  // changes only the appended tail. Do not store the item body in dedup state.
+  const versions = new Map(canOmitStatic
+    ? (prevState.injectedItemIds || []).map(id => [String(id), null]) : []);
+  if (canOmitStatic) {
+    for (const [id, version] of prevState.itemVersions || []) versions.set(id, version);
+  }
+  const emittedItems = [];
+  for (const item of itemList) {
+    if (item?.id == null) { emittedItems.push(item); continue; }
+    const id = String(item.id);
+    const revision = item.version ?? item.contentHash ?? null;
+    const version = item.retracted === true ? 'removed' : revision == null ? null : sha256(JSON.stringify(revision));
+    if (versions.get(id) === version) continue;
+    emittedItems.push(item);
+    versions.delete(id);
+    versions.set(id, version);
+  }
+  const tracked = [...versions].slice(-Math.max(1, cfg.maxTrackedItemIds));
 
   return {
     canOmitStatic,
@@ -83,7 +110,8 @@ export function evaluateUniversalDedup({
       staticHash,
       omitted: canOmitStatic,
       subHashes: nextSubHashes,
-      injectedItemIds: nextItemIds,
+      injectedItemIds: tracked.map(([id]) => id),
+      itemVersions: tracked.filter(([, version]) => version !== null),
     },
   };
 }
@@ -97,5 +125,6 @@ export function commitUniversalDedupState(prevState, pendingCommit, now = Date.n
     updatedAt: now,
     subHashes: pendingCommit.subHashes || {},
     injectedItemIds: pendingCommit.injectedItemIds || [],
+    itemVersions: pendingCommit.itemVersions || [],
   };
 }

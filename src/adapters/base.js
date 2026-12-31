@@ -1,6 +1,16 @@
-/**
- * Base AgentAdapter Contract
- */
+// Host-only correlation fields. Never spread these into a provider payload.
+export function requestMetadata({ requestId, attemptId, retry, step, taskId, taskPath, now }) {
+  return { requestId, attemptId, retry, step, taskId, taskPath, now };
+}
+
+export function responseMetadata(meta, response) {
+  return {
+    accepted: meta.accepted ?? response.accepted,
+    error: response.error, status: response.status, ok: response.ok,
+    taskOutcome: meta.taskOutcome, overheadCost: meta.overheadCost,
+  };
+}
+
 export class BaseAgentAdapter {
   constructor({ name = 'base', optimizer }) {
     if (!optimizer) throw new Error(`${name}: optimizer instance is required`);

@@ -2,7 +2,7 @@
  * Anthropic Messages API Adapter
  * Supports `system` blocks with explicit `cache_control` breakpoint preservation.
  */
-import { BaseAgentAdapter } from './base.js';
+import { BaseAgentAdapter, requestMetadata, responseMetadata } from './base.js';
 import { hasUsageReport } from '../core/model-prices.js';
 
 export class AnthropicAdapter extends BaseAgentAdapter {
@@ -16,6 +16,7 @@ export class AnthropicAdapter extends BaseAgentAdapter {
       : String(payload.system || '');
 
     const prepared = await this.beforeRequest({
+      ...requestMetadata(meta),
       agentId: meta.agentId || 'anthropic-agent',
       sessionId: meta.sessionId || 'default',
       conversationKey: meta.conversationKey || meta.sessionId || 'default',
@@ -56,6 +57,7 @@ export class AnthropicAdapter extends BaseAgentAdapter {
     const usage = response.usage ?? response.message?.usage;
     return await this.afterResponse(
       {
+        ...requestMetadata(meta),
         agentId: meta.agentId || 'anthropic-agent',
         sessionId: meta.sessionId || prepared?.sessionId,
         conversationKey: meta.conversationKey || meta.sessionId,
@@ -67,6 +69,7 @@ export class AnthropicAdapter extends BaseAgentAdapter {
         usage,
         observed: hasUsageReport(usage),
         baselineUsage: meta.baselineUsage,
+        ...responseMetadata(meta, response),
         upstreamProvider: response.provider,
       },
       prepared

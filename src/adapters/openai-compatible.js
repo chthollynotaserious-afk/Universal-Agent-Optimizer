@@ -1,7 +1,7 @@
 /**
  * OpenAI-Compatible Adapter (OpenAI, DeepSeek, LiteLLM Proxy, Local vLLM)
  */
-import { BaseAgentAdapter } from './base.js';
+import { BaseAgentAdapter, requestMetadata, responseMetadata } from './base.js';
 import { applyOutputControl } from '../core/model-profile.js';
 import { hasUsageReport } from '../core/model-prices.js';
 
@@ -19,6 +19,7 @@ export class OpenAICompatibleAdapter extends BaseAgentAdapter {
     const nonSystem = messages.filter((m) => m.role !== 'system');
 
     const prepared = await this.beforeRequest({
+      ...requestMetadata(meta),
       agentId: meta.agentId || 'openai-agent',
       sessionId: meta.sessionId || 'default',
       conversationKey: meta.conversationKey || meta.sessionId || 'default',
@@ -62,6 +63,7 @@ export class OpenAICompatibleAdapter extends BaseAgentAdapter {
   async recordResponse(meta = {}, response = {}, prepared = null) {
     return await this.afterResponse(
       {
+        ...requestMetadata(meta),
         agentId: meta.agentId || 'openai-agent',
         sessionId: meta.sessionId || prepared?.sessionId,
         conversationKey: meta.conversationKey || meta.sessionId,
@@ -73,6 +75,7 @@ export class OpenAICompatibleAdapter extends BaseAgentAdapter {
         usage: response.usage,
         observed: hasUsageReport(response.usage),
         baselineUsage: meta.baselineUsage,
+        ...responseMetadata(meta, response),
         upstreamProvider: response.provider,
       },
       prepared

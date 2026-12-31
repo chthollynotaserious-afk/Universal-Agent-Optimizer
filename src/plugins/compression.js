@@ -40,7 +40,7 @@ export class SingleCompressorCoordinator {
 
   /**
    * Re-append lines carrying IDs / paths / ports / hashes that compression dropped.
-   * Returns the original text untouched when that leaves no net saving.
+   * Measure the entire candidate, including protection and recall instructions.
    */
   _withProtected(raw, content) {
     if (!this.protectedContent) return { content, protectedLines: 0 };
@@ -53,8 +53,22 @@ export class SingleCompressorCoordinator {
     const kept = [...missing, ...spans];
     if (kept.length === 0) return { content, protectedLines: 0 };
     const merged = `${content}\n${PROTECTED_BLOCK_HEADER}\n${kept.join('\n')}`;
-    if (estimateTokens(merged) >= estimateTokens(raw)) return { content: raw, protectedLines: kept.length, noSavings: true };
     return { content: merged, protectedLines: kept.length };
+  }
+
+  _checkCandidate(raw, candidate, originalRefId) {
+    const { content, protectedLines } = this._withProtected(raw, candidate);
+    const deltaChars = content.length - raw.length;
+    const deltaTokens = estimateTokens(content) - estimateTokens(raw);
+    if (deltaChars < 0 && deltaTokens < 0 && candidate.trim()) {
+      return { content, protectedLines, tokensSaved: -deltaTokens };
+    }
+    const fallbackReason = protectedLines ? 'protected_content_no_savings' : 'no_net_savings';
+    this.auditLog?.log('compression', 'no_gain', { fallbackReason, deltaChars, deltaTokens });
+    return { fallback: {
+      ok: true, applied: false, content: raw, originalRefId, tokensSaved: 0,
+      fallbackReason, deltaChars, deltaTokens,
+    } };
   }
 
   register(plugin) {
@@ -133,14 +147,9 @@ export class SingleCompressorCoordinator {
           };
         }
 
-        const prot = this._withProtected(raw, res.content);
-        if (prot.noSavings) {
-          return { ok: true, applied: false, content: raw, fallbackReason: 'protected_content_no_savings' };
-        }
-        res.content = prot.content;
-        const beforeTokens = estimateTokens(raw);
-        const afterTokens = estimateTokens(res.content);
-        const tokensSaved = Math.max(0, beforeTokens - afterTokens);
+        const checked = this._checkCandidate(raw, res.content, res.originalRefId || null);
+        if (checked.fallback) return checked.fallback;
+        const { tokensSaved } = checked;
 
         if (preservePrefix && res.mutatedPrefixTokens > 0) {
           const econ = shouldRewritePrefix({
@@ -174,7 +183,7 @@ export class SingleCompressorCoordinator {
         return {
           ok: true,
           applied: true,
-          content: res.content,
+          content: checked.content,
           compressedBy: plugin.name,
           originalRefId,
           qualityScore: Number.isFinite(quality) ? quality : null,
@@ -203,10 +212,8 @@ export class SingleCompressorCoordinator {
       }
       const retained = this.retentionStore.retain({ toolName: contentType, rawOutput: raw });
       if (retained.retained) {
-        const prot = this._withProtected(raw, retained.inlineText);
-        if (prot.noSavings) {
-          return { ok: true, applied: false, content: raw, fallbackReason: 'protected_content_no_savings' };
-        }
+        const prot = this._checkCandidate(raw, retained.inlineText, retained.refId);
+        if (prot.fallback) return prot.fallback;
         return {
           ok: true,
           applied: true,
@@ -214,7 +221,7 @@ export class SingleCompressorCoordinator {
           compressedBy: 'builtin-retention',
           originalRefId: retained.refId,
           protectedLines: prot.protectedLines,
-          tokensSaved: Math.max(0, estimateTokens(raw) - estimateTokens(prot.content)),
+          tokensSaved: prot.tokensSaved,
         };
       }
     }

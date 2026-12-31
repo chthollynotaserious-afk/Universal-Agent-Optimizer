@@ -35,6 +35,7 @@ export class InvocationController {
     this.auditLog = auditLog;
     this.now = now;
     this.recentEventKeys = new Map();
+    this.nextSweep = -Infinity;
     this.sessionStats = new Map();
   }
 
@@ -70,15 +71,32 @@ export class InvocationController {
     const key = String(event.conversationKey || event.sessionId || 'default');
     const priority = String(event.priority || PRIORITY_LEVELS.NORMAL);
     const isUrgent = HIGH_PRIORITY.has(priority) || event.urgent === true || event.userMessage === true;
-    const dedupeKey = event.dedupeKey ? `${key}:${event.dedupeKey}` : null;
-
-    // 1. Event deduplication (coalesce duplicate identical triggers within dedupeWindowMs)
-    if (dedupeKey && this.config.dedupeWindowMs > 0) {
-      const prevTs = this.recentEventKeys.get(dedupeKey) || 0;
-      if (ts - prevTs < this.config.dedupeWindowMs) {
-        return this._decide(false, 'deduplicated', priority, key, { dedupeKey, windowMs: this.config.dedupeWindowMs });
+    // eventId identifies an immutable event. dedupeKey groups different triggers
+    // into one batch. A denied or still-evaluating patrol cannot consume a direct wake.
+    const windowMs = this.config.dedupeWindowMs;
+    const eventKey = event.eventId != null ? JSON.stringify([key, 'event', event.eventId]) : null;
+    const batchKey = event.dedupeKey != null ? JSON.stringify([key, 'batch', event.dedupeKey]) : null;
+    let claim;
+    if (windowMs > 0 && (eventKey || batchKey)) {
+      const recent = this.recentEventKeys;
+      // Amortize cleanup across the window. Still check expiry on every lookup.
+      if (ts >= this.nextSweep) {
+        for (const [id, record] of recent) {
+          if (ts - record.ts >= windowMs) recent.delete(id);
+        }
+        this.nextSweep = ts + windowMs;
       }
-      this.recentEventKeys.set(dedupeKey, ts);
+      const replay = recent.get(eventKey);
+      const prev = recent.get(batchKey);
+      if (replay && ts - replay.ts < windowMs) {
+        return this._decide(false, 'deduplicated', priority, key, { windowMs });
+      }
+      claim = { ts, urgent: isUrgent, allowed: false };
+      if (eventKey) recent.set(eventKey, claim);
+      if (prev && ts - prev.ts < windowMs && (!isUrgent || prev.urgent || prev.allowed)) {
+        return this._decide(false, 'deduplicated', priority, key, { windowMs });
+      }
+      if (batchKey) recent.set(batchKey, claim);
     }
 
     const sess = this._getSession(key);
@@ -92,6 +110,7 @@ export class InvocationController {
         sess.lastUserAt = ts;
         sess.silentStreak = 0;
       }
+      if (claim) claim.allowed = true;
       sess.lastWakeAt = ts;
       return this._decide(true, 'urgent_bypass_channel', priority, key, { bypassedGates: true });
     }
@@ -134,6 +153,9 @@ export class InvocationController {
       }
       if (typeof event.localScore === 'number') {
         const signals = this.stateProvider ? await this.stateProvider.getContextSignals({ conversationKey: key, now: ts }) : {};
+        if (batchKey && claim && this.recentEventKeys.get(batchKey) !== claim) {
+          return this._decide(false, 'superseded', priority, key);
+        }
         const bias = Math.max(-0.05, Math.min(0.05, Number(signals?.invocationBias) || 0));
         const threshold = Number.isFinite(Number(event.scoreThreshold)) ? Number(event.scoreThreshold) : 0.5;
         if (event.localScore + bias < threshold) {
@@ -146,6 +168,7 @@ export class InvocationController {
       }
     }
 
+    if (claim) claim.allowed = true;
     sess.lastWakeAt = ts;
     return this._decide(true, hasConcreteTrigger ? 'concrete_trigger' : 'scheduled_allowed', priority, key);
   }

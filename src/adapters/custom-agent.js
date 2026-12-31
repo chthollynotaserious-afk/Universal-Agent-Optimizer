@@ -1,7 +1,7 @@
 /**
  * Custom Agent, MCP, and LangGraph Adapters
  */
-import { BaseAgentAdapter } from './base.js';
+import { BaseAgentAdapter, requestMetadata, responseMetadata } from './base.js';
 
 export class CustomAgentAdapter extends BaseAgentAdapter {
   constructor({ optimizer, agentId = 'custom-agent' } = {}) {
@@ -10,16 +10,24 @@ export class CustomAgentAdapter extends BaseAgentAdapter {
   }
 
   async runTurn(ctx, invokeModelFn) {
+    let wake;
     if (ctx.triggerEvent) {
-      const wake = await this.onWakeCheck(ctx.triggerEvent);
+      wake = await this.onWakeCheck(ctx.triggerEvent);
       if (!wake.allow) {
         return { skipped: true, wakeDecision: wake, response: null };
       }
     }
-    const prepared = await this.beforeRequest({ agentId: this.agentId, ...ctx });
-    const response = await invokeModelFn(prepared);
-    const ledgerEntry = await this.afterResponse({ agentId: this.agentId, ...ctx }, response, prepared);
-    return { skipped: false, prepared, response, ledgerEntry };
+    const request = { agentId: this.agentId, ...ctx };
+    const prepared = await this.beforeRequest(request);
+    let response;
+    try {
+      response = await invokeModelFn(prepared, wake);
+    } catch (error) {
+      if (ctx.taskId) await this.afterResponse(request, { accepted: 'unknown' }, prepared);
+      throw error;
+    }
+    const ledgerEntry = await this.afterResponse(request, response ?? {}, prepared);
+    return { skipped: false, prepared, response, ledgerEntry, wakeDecision: wake };
   }
 }
 
@@ -52,6 +60,7 @@ export class LangGraphAdapter extends BaseAgentAdapter {
   async preModelNode(state = {}) {
     const threadId = state.threadId || state.sessionId || 'lg-default';
     const prepared = await this.beforeRequest({
+      ...requestMetadata(state),
       agentId: this.agentId,
       sessionId: threadId,
       conversationKey: state.conversationKey || threadId,
@@ -70,6 +79,7 @@ export class LangGraphAdapter extends BaseAgentAdapter {
     const prepared = state._uaoPrepared || null;
     await this.afterResponse(
       {
+        ...requestMetadata(state),
         agentId: this.agentId,
         sessionId: state.threadId || state.sessionId,
         conversationKey: state.conversationKey || state.threadId,
@@ -77,7 +87,7 @@ export class LangGraphAdapter extends BaseAgentAdapter {
         model: modelResult.model || state.model || 'gpt-4o-mini',
         messages: state.messages,
       },
-      { usage: modelResult.usage || {}, observed: Boolean(modelResult.usage) },
+      { ...responseMetadata(state, modelResult), usage: modelResult.usage, observed: Boolean(modelResult.usage) },
       prepared
     );
     return state;

@@ -1,0 +1,60 @@
+{
+  "utcStart": "2026-11-25T00:00Z",
+  "utcCutoff": "2026-12-29T18:00Z",
+  "meteredSteps": 19961,
+  "observedTurns": 7060,
+  "channels": [
+    {
+      "steps": 11186,
+      "currency": "CNY",
+      "tableEstimate": 56.339,
+      "inputHitPercent": 96.86
+    },
+    {
+      "steps": 6220,
+      "currency": "USD",
+      "tableEstimate": 4.7687,
+      "inputHitPercent": 95.24
+    },
+    {
+      "steps": 2251,
+      "category": "freeBackground"
+    },
+    {
+      "steps": 304,
+      "category": "unresolvedPricing"
+    }
+  ],
+  "toolRetention": {
+    "events": 124,
+    "expanded": 124,
+    "beforeCharacters": 742051,
+    "afterCharacters": 750330
+  },
+  "wakeBatch": {
+    "recomputations": 255,
+    "priorityUpgrades": 22
+  },
+  "routing": {
+    "utcStart": "2026-12-26T17:45Z",
+    "light": {
+      "turns": 98,
+      "steps": 98,
+      "meanInputTokensRounded": 3509,
+      "estimatedCNY": 0.1311
+    },
+    "full": {
+      "turns": 125,
+      "steps": 463,
+      "meanInputTokensRounded": 251013,
+      "estimatedCNY": 2.2283
+    },
+    "lightDecisions": {
+      "reply": 55,
+      "silent": 35,
+      "requestedFull": 7,
+      "exceptionFallback": 1
+    }
+  },
+  "attributableSavings": null
+}

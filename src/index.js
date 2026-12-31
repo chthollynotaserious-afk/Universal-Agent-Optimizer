@@ -3,6 +3,8 @@
  */
 
 export { UniversalAgentOptimizer } from './core/optimizer.js';
+export { recommendTaskPath } from './core/task-advice.js';
+export { TaskTracker } from './observability/task-tracker.js';
 export {
   DEFAULT_PRICE_TABLE,
   LEGACY_CNY_PRICE_TABLE,
