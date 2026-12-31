@@ -27,8 +27,8 @@ node .\bin\uao.js proxy --port 8787
 ## 2. 本地 / 开发环境安装（当前预发布可用路径）
 
 ```bash
-git clone https://github.com/chthollynotaserious-afk/Universal-Agent-Optimizer.git
-cd Universal-Agent-Optimizer
+git clone https://github.com/chthollynotaserious-afk/Usage-Aware-Optimizer.git
+cd Usage-Aware-Optimizer
 node bin/uao.js --help
 ```
 
@@ -129,7 +129,7 @@ node bin/uao.js doctor --profile uao-test
 在使用该库的项目目录执行，将示例路径替换为实际源码目录。
 
 ```bash
-npm install /path/to/Universal-Agent-Optimizer
+npm install /path/to/Usage-Aware-Optimizer
 ```
 
 ```js

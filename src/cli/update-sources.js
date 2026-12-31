@@ -15,7 +15,7 @@ export const TRUSTED_UPDATE_KEYS = Object.freeze({
   'uao-update-2026-1': 'MCowBQYDK2VwAyEAuNrzsmRtdgHrX16IJZTG49FnHu+SbSXZX8g3k6yFeRk=',
 });
 
-const REPOSITORY = 'chthollynotaserious-afk/Universal-Agent-Optimizer';
+const REPOSITORY = 'chthollynotaserious-afk/Usage-Aware-Optimizer';
 const BRANCH = 'uao/empirical-bench';
 
 export function getUpdateSources(env = process.env) {

@@ -121,7 +121,7 @@ UAO 把这个问题上移到判定层，用当前真正在计费的那张价目�
 
 ### 1. 源码版 CLI
 
-项目沿用原仓库地址、包名 `universal-agent-optimizer`、类名 `UniversalAgentOptimizer` 和命令 `uao`，已有接入无需改名。
+[仓库](https://github.com/chthollynotaserious-afk/Usage-Aware-Optimizer)已更名为 `Usage-Aware-Optimizer`。项目沿用包名 `universal-agent-optimizer`、类名 `UniversalAgentOptimizer` 和命令 `uao`，已有接入无需改名。
 
 代理参数优先级为命令行、环境变量、保存的配置。使用命名配置时，setup 和 proxy 必须指定相同的 `--profile`。选择 OpenAI 时将示例里的服务商和地址同时换为 `openai` 和 `https://api.openai.com`。完整说明见[安装指南](./docs/INSTALL.zh-CN.md)。
 
