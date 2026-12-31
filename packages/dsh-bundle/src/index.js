@@ -1,5 +1,5 @@
 /**
- * DSH (DeepSeek Harness) Cordis Bundle Adapter for Universal Agent Optimizer.
+ * DSH (DeepSeek Harness) Cordis Bundle Adapter for Usage-Aware Optimizer.
  *
  * Translates Cordis plugin lifecycle and optional DSH services into the
  * framework-neutral UniversalAgentOptimizer core API without duplicating

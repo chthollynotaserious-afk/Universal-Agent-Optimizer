@@ -1,28 +1,14 @@
 /**
  * Optional StateProvider Interface (P1)
  *
- * Decouples the Universal Agent Optimizer core from any companion/persona/emotion state.
+ * Decouples the Usage-Aware Optimizer core from any companion/persona/emotion state.
  * Default is NoopStateProvider (zero overhead, stateless).
  * CompanionStateProvider wraps legacy emotion-state & memory-reconsolidation as an optional plugin.
  */
 
 import { emotionBias, emotionPromptLine } from '../emotion-state.js';
 
-export class NoopStateProvider {
-  constructor() {
-    this.name = 'noop';
-  }
-
-  async getContextSignals() {
-    return { promptHints: [], priorityBoostById: {}, invocationBias: 0 };
-  }
-
-  async onBeforeSessionRotate() {
-    return { flushed: true };
-  }
-
-  async onRecordsSelected() {}
-}
+export { NoopStateProvider } from './noop-state.js';
 
 /**
  * Reference optional plugin for companion/long-term persona agents (e.g. Denia).

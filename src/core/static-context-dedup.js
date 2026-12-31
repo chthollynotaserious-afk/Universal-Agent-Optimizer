@@ -1,7 +1,7 @@
 /**
  * Universal Static Context Deduplication (Opt-3 evolved)
  *
- * Generalizes static & semi-static deduplication beyond Denia:
+ * Static & semi-static deduplication for agent requests:
  *   - Supports arbitrary named staticBlocks & subBlocks (e.g. persona, rules, repoMap)
  *   - Supports incremental item tracking by ID (memory/RAG chunks)
  *   - Never mutates historical messages, preserving prefix KV Cache

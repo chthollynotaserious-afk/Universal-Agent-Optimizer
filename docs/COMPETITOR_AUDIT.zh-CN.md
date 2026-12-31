@@ -3,7 +3,7 @@
 # 竞品技术审计报告（Competitor Technical Audit）
 
 - **审计日期**：`2026-11-14`
-- **审计目标**：评估 5 个核心竞品/生态项目（附带 `rtk-ai/rtk` 生态参考）的技术定位、架构边界、许可证合规性及与 `agent-token-optimizer (v1)`（现演进为 **Universal Agent Optimizer**）的功能重叠度，避免重复造轮子并明确集成 vs 差异化路线。
+- **审计目标**：评估 5 个核心竞品/生态项目（附带 `rtk-ai/rtk` 生态参考）的技术定位、架构边界、许可证合规性及与 `agent-token-optimizer (v1)`（现演进为 **Usage-Aware Optimizer**）的功能重叠度，避免重复造轮子并明确集成 vs 差异化路线。
 - **信息可信度标注约定**：
   - `[已核验公开信息]`：来自项目 GitHub 仓库元数据、官方文档或公开技术摘要。
   - `[推理/架构判断]`：基于公开架构与接口特征进行的工程兼容性与定位分析（未在本机安装运行其闭源/第三方包前，不宣称为实测结果）。
@@ -141,7 +141,7 @@
     2. **唤醒门控（Invocation Gate）**（在请求根本还没发往网关之前就决定“不叫模型”）；
     3. **Tool Schema 场景隔离与工具循环止血（`Opt-2` / `Opt-5`）**；
     4. **面向单轮与缓存经济性的精细核算**（Cache Hit/Miss 价差杠杆分析、优化前后 Net Savings 归因——LiteLLM 侧重账单记账，不评估“某次压缩是否打穿了缓存导致净亏钱”）。
-- **结论**：Universal Agent Optimizer 应**兼容** LiteLLM（作为上游 Proxy 或下游 Provider），而不是重新造一个 100+ 厂商的模型网关。
+- **结论**：Usage-Aware Optimizer 应**兼容** LiteLLM（作为上游 Proxy 或下游 Provider），而不是重新造一个 100+ 厂商的模型网关。
 
 ---
 
@@ -161,7 +161,7 @@
         │
         ▼
 ┌──────────────────────────────────────────────────────────────────────┐
-│  Universal Agent Optimizer (本项目独特生态位)                          │
+│  Usage-Aware Optimizer    (本项目独特生态位)                          │
 │  1. Autonomous Invocation Controller (Opt-4: 请求前拦截零产出唤醒)     │
 │  2. Session Lifecycle Engine (Opt-1: 事务化无损轮转 + 记忆沉淀 + 恢复)  │
 │  3. Static/Dynamic Dedup & Cache Economics (Opt-3: 前缀保护与净收益)   │

@@ -1,8 +1,8 @@
 [English](ARCHITECTURE.md) | [简体中文](ARCHITECTURE.zh-CN.md)
 
-# Universal Agent Optimizer Architecture
+# Usage-Aware Optimizer Architecture
 
-This specification defines the evolution of **Universal Agent Optimizer** from a single-project utility into an independent, extensible, general-purpose Agent Runtime Optimization Middleware.
+This specification defines the evolution of **Usage-Aware Optimizer** from a single-project utility into an independent, extensible, general-purpose Agent Runtime Optimization Middleware.
 
 ---
 

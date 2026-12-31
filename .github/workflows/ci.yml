@@ -1,4 +1,4 @@
-name: Universal Agent Optimizer CI
+name: Usage-Aware Optimizer CI
 
 on:
   push:

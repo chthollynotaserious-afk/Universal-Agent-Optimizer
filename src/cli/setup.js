@@ -1,5 +1,5 @@
 /**
- * `uao setup` — Guided, safe installer for Universal Agent Optimizer.
+ * `uao setup` — Guided, safe installer for Usage-Aware Optimizer.
  *
  * Supports:
  * - Interactive TTY mode with bilingual prompts and explicit confirmation
@@ -7,6 +7,7 @@
  * - Modes: `dsh` (DSH bundle), `proxy` (local HTTP proxy), `library` (SDK integration)
  */
 
+import { validateProxy, proxyPath, repair } from './proxy-config.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,7 +20,7 @@ import {
   resolveDefaultConfigPath,
   resolveDshHomeDir,
   runCommandSafe,
-  validateHttpUrl,
+
 } from './env.js';
 import { t } from './i18n.js';
 import { CLIENT_TYPES, buildClientConfig, isValidClient } from './client-config.js';
@@ -121,7 +122,7 @@ export async function runSetup(flags = {}, io = { stdout: console.log, stderr: c
   const nonInteractive = Boolean(flags.yes || flags['non-interactive']);
   const isTty = Boolean(process.stdin.isTTY && process.stdout.isTTY) && !nonInteractive;
 
-  io.stdout(t(lang, '=== Universal Agent Optimizer — Guided Setup ===', '=== Universal Agent Optimizer — 交互式安装向导 ==='));
+  io.stdout(t(lang, '=== Usage-Aware Optimizer — Guided Setup ===', '=== Usage-Aware Optimizer — 交互式安装向导 ==='));
   io.stdout(
     t(
       lang,
@@ -260,15 +261,18 @@ export async function runSetup(flags = {}, io = { stdout: console.log, stderr: c
         io.stderr(msg);
         return { code: 1, error: msg };
       }
-      const provider = typeof flags.provider === 'string' && flags.provider.trim()
-        ? flags.provider.trim().toLowerCase()
-        : (client === 'claude-code' ? 'anthropic' : 'openai');
-      const defaultUpstream = DEFAULT_PROVIDER_UPSTREAMS[provider] || DEFAULT_PROVIDER_UPSTREAMS.openai;
-      let upstream = typeof flags.upstream === 'string' && flags.upstream.trim()
-        ? flags.upstream.trim()
-        : defaultUpstream;
+      let configPath;
+      try { configPath = proxyPath(flags); }
+      catch { io.stderr(repair); return { code: 1, error: repair }; }
+      const supplied = flags.upstream ?? process.env.UAO_UPSTREAM_URL;
+      const inferred = /^https:\/\/api\.(deepseek|openai|anthropic)\.com(?:\/|$)/i.exec(supplied)?.[1];
+      const provider = String(flags.provider ?? process.env.UAO_PROVIDER ?? inferred ??
+        (client === 'claude-code' ? 'anthropic' : 'openai')).trim().toLowerCase();
+      const defaultUpstream = Object.hasOwn(DEFAULT_PROVIDER_UPSTREAMS, provider)
+        ? DEFAULT_PROVIDER_UPSTREAMS[provider] : '';
+      let upstream = supplied ?? defaultUpstream;
 
-      if (rl && !flags.upstream) {
+      if (rl && !flags.upstream && !process.env.UAO_UPSTREAM_URL) {
         upstream = await promptChoice(
           rl,
           t(lang, `Upstream provider base URL (default: ${defaultUpstream}):`, `上游 Provider Base URL（默认：${defaultUpstream}）：`),
@@ -276,24 +280,18 @@ export async function runSetup(flags = {}, io = { stdout: console.log, stderr: c
         );
       }
 
-      const urlCheck = validateHttpUrl(upstream);
-      if (!urlCheck.valid) {
-        const msg = t(lang, `setup: invalid --upstream URL "${upstream}"`, `setup：无效的 --upstream URL "${upstream}"`);
-        io.stderr(msg);
-        return { code: 1, error: msg };
-      }
+      const host = flags.host ?? process.env.UAO_HOST ?? '127.0.0.1';
+      const rawPort = flags.port ?? process.env.UAO_PORT ?? 8787;
+      const port = Number(rawPort);
+      try {
+        if (!/^\d+$/.test(rawPort) || flags.provider === true) throw new Error();
+        validateProxy({ mode, upstreamBaseUrl: upstream, provider, host, port });
+      } catch { io.stderr(repair); return { code: 1, error: repair }; }
 
-      const host = typeof flags.host === 'string' && flags.host.trim() ? flags.host.trim() : '127.0.0.1';
-      const port = Number(flags.port ?? 8787);
-      if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        const msg = t(lang, `setup: invalid --port "${flags.port}"`, `setup：无效的 --port "${flags.port}"`);
-        io.stderr(msg);
-        return { code: 1, error: msg };
-      }
-
-      const envKeyName = DEFAULT_PROVIDER_ENV_VARS[provider] || 'OPENAI_API_KEY';
+      const envKeyName = Object.hasOwn(DEFAULT_PROVIDER_ENV_VARS, provider) ? DEFAULT_PROVIDER_ENV_VARS[provider] : 'OPENAI_API_KEY';
       const proposedConfig = {
         mode: 'proxy',
+        ...(flags.profile ? { profile: flags.profile } : {}),
         provider,
         upstreamBaseUrl: upstream,
         host,
@@ -305,8 +303,8 @@ export async function runSetup(flags = {}, io = { stdout: console.log, stderr: c
       io.stdout(
         t(
           lang,
-          `\nProxy configuration preview (${configPath}):\n${JSON.stringify(proposedConfig, null, 2)}\nNote: API keys are read from environment variable ${envKeyName} and never stored in config.`,
-          `\n代理配置预览（${configPath}）：\n${JSON.stringify(proposedConfig, null, 2)}\n说明：API Key 将从环境变量 ${envKeyName} 读取，绝不以明文写入配置文件。`
+          `\nProxy configuration preview (${configPath}):\n${JSON.stringify(proposedConfig, null, 2)}\nNote: Keep API keys in the client. The proxy forwards client credentials.`,
+          `\n代理配置预览（${configPath}）：\n${JSON.stringify(proposedConfig, null, 2)}\n说明：密钥留在原客户端，代理转发客户端认证头。`
         )
       );
 
@@ -338,16 +336,15 @@ export async function runSetup(flags = {}, io = { stdout: console.log, stderr: c
       io.stdout(
         t(
           lang,
-          `\nSuccess! Proxy config saved to ${configPath}.\n${backup ? `Backup created: ${backup}\n` : ''}Next commands:\n  1. uao doctor --config "${configPath}"\n  2. uao proxy --upstream ${upstream} --host ${host} --port ${port} --provider ${provider}\n  3. Point your agent's base_url to http://${host}:${port}/v1`,
-          `\n配置成功！代理配置已保存到 ${configPath}。\n${backup ? `已创建备份：${backup}\n` : ''}下一步命令：\n  1. uao doctor --config "${configPath}"\n  2. uao proxy --upstream ${upstream} --host ${host} --port ${port} --provider ${provider}\n  3. 将你的 Agent 的 base_url 指向 http://${host}:${port}/v1`
+          `\nSuccess! Proxy config saved to ${configPath}.\n${backup ? `Backup created: ${backup}\n` : ''}Next commands:\n  1. node bin/uao.js doctor --config "${configPath}"\n  2. node bin/uao.js proxy --config "${configPath}"${flags.profile ? " --profile " + flags.profile : ""}\n  3. Point your agent's base_url to http://${host}:${port}/v1`,
+          `\n配置成功！代理配置已保存到 ${configPath}。\n${backup ? `已创建备份：${backup}\n` : ''}下一步命令：\n  1. node bin/uao.js doctor --config "${configPath}"\n  2. node bin/uao.js proxy --config "${configPath}"${flags.profile ? " --profile " + flags.profile : ""}\n  3. 将你的 Agent 的 base_url 指向 http://${host}:${port}/v1`
         )
       );
       let snippetPath = null;
       if (clientCfg && flags.write) {
         snippetPath = path.join(path.dirname(configPath), `client-${client}.snippet.txt`);
         backupFileIfExists(snippetPath);
-        fs.writeFileSync(snippetPath, `
-`, 'utf8');
+        fs.writeFileSync(snippetPath, `${clientCfg.snippet}\n`, 'utf8');
         io.stdout(t(lang, `Client snippet written to ${snippetPath} (your global agent/IDE config was not touched).`, `客户端片段已写入 ${snippetPath}（未改动你全局的 Agent/IDE 配置）。`));
       }
       return { code: 0, mode, configPath, backup, proposedConfig, ...(clientCfg ? { client: clientCfg, snippetPath } : {}) };
@@ -387,8 +384,8 @@ export async function runSetup(flags = {}, io = { stdout: console.log, stderr: c
     io.stdout(
       t(
         lang,
-        `\nSuccess! Library integration metadata saved to ${configPath}.\nNext command: uao doctor --config "${configPath}"`,
-        `\n配置成功！库集成元数据已保存到 ${configPath}。\n下一步命令：uao doctor --config "${configPath}"`
+        `\nSuccess! Library integration metadata saved to ${configPath}.\nNext command: node bin/uao.js doctor --config "${configPath}"`,
+        `\n配置成功！库集成元数据已保存到 ${configPath}。\n下一步命令：node bin/uao.js doctor --config "${configPath}"`
       )
     );
     return { code: 0, mode, configPath, backup, proposedConfig };

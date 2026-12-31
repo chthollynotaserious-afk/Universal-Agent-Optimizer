@@ -2,7 +2,7 @@
 
 # Differentiation & Integration Strategy
 
-- **Positioning:** **Universal Agent Optimizer** — *An open-source optimization middleware for long-running AI agents.*
+- **Positioning:** **Usage-Aware Optimizer** — *An open-source optimization middleware for long-running AI agents.*
 - **Core Principle:** Optimize for **net API cost reduction (`Net Savings`) + zero quality regression + deterministic context governance**, rather than raw character compression ratio.
 
 ---

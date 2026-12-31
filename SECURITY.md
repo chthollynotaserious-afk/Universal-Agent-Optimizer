@@ -6,7 +6,7 @@
 
 | Version | Supported | Notes |
 | --- | --- | --- |
-| `2.0.0-alpha.x` (Universal Agent Optimizer) | :white_check_mark: | Active development branch (`main`) |
+| `2.0.0-alpha.x` (Usage-Aware Optimizer) | :white_check_mark: | Active development branch (`main`) |
 | `1.x` (Legacy `Opt-1 ~ Opt-5` modules) | :white_check_mark: | Compatibility shims & regression fixes |
 | `< 1.0` | :x: | Unsupported pre-release snapshots |
 

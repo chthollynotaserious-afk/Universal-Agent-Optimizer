@@ -20,6 +20,7 @@ import { downgradeReasoning } from '../core/model-profile.js';
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
+    req.setEncoding('utf8');
     let raw = '';
     req.on('data', (chunk) => { raw += chunk; });
     req.on('end', () => {
@@ -73,6 +74,7 @@ export function createProxyServer({
   upstreamBaseUrl,
   provider = 'openai',
   fetchImpl = globalThis.fetch,
+  quiet = false,
   passthrough = false,
   timeoutMs = 60_000,
 } = {}) {
@@ -85,6 +87,7 @@ export function createProxyServer({
   const openaiAdapter = new OpenAICompatibleAdapter({ optimizer: activeOptimizer, provider });
   const anthropicAdapter = new AnthropicAdapter({ optimizer: activeOptimizer });
 
+  let received = 0;
   const billing = {
     requests: 0, successfulResponses: 0, usageMissingResponses: 0, upstreamAttempts: 0, upstreamRetries: 0,
     promptTokens: 0, completionTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, cacheReadReports: 0,
@@ -111,7 +114,7 @@ export function createProxyServer({
     billing.costReports += Number(upstreamCost !== null);
 
     const key = String(model || '').trim();
-    if (key && !warnedModels.has(key)) {
+    if (!quiet && key && !warnedModels.has(key)) {
       try {
         if (ratesAt(key, undefined, activeOptimizer.priceTable, routeProvider, true).unknownModel) {
           warnedModels.add(key);
@@ -135,6 +138,9 @@ export function createProxyServer({
     }
 
     if (req.method === 'POST' && (urlPath === '/v1/chat/completions' || urlPath === '/v1/messages')) {
+      received += 1;
+      const client = new AbortController();
+      res.once('close', () => { if (!res.writableEnded) client.abort(); });
       try {
         const body = await readJsonBody(req);
         const sessionId = String(req.headers['x-session-id'] || 'proxy-default');
@@ -161,15 +167,19 @@ export function createProxyServer({
         if (req.headers['x-api-key']) forwardHeaders['x-api-key'] = req.headers['x-api-key'];
         if (req.headers['anthropic-version']) forwardHeaders['anthropic-version'] = req.headers['anthropic-version'];
 
-        const signal = timeoutMs > 0 && typeof AbortSignal?.timeout === 'function'
-          ? AbortSignal.timeout(timeoutMs)
-          : undefined;
+        const signal = client.signal;
+        if (timeoutMs > 0) {
+          const timer = setTimeout(() => client.abort(new DOMException('Timeout', 'TimeoutError')), timeoutMs);
+          timer.unref();
+          res.once('close', () => clearTimeout(timer));
+        }
 
         const upstreamUrl = `${upstream}${versionedUpstream ? urlPath.slice('/v1'.length) : urlPath}`;
         const send = () => {
           billing.upstreamAttempts += 1;
           return fetchImpl(upstreamUrl, {
             method: 'POST',
+            redirect: 'error',
             headers: forwardHeaders,
             body: JSON.stringify(payload),
             ...(signal ? { signal } : {}),
@@ -246,6 +256,8 @@ export function createProxyServer({
         res.writeHead(upstreamRes.status, responseHeaders);
         res.end(rawText);
       } catch (err) {
+        if (res.destroyed) return;
+        if (res.headersSent) return res.destroy();
         const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
         sendJson(res, isTimeout ? 504 : 502, {
           error: isTimeout ? 'proxy_timeout' : 'proxy_error',
@@ -258,5 +270,6 @@ export function createProxyServer({
     sendJson(res, 404, { error: 'not_found' });
   });
 
+  server.billingSnapshot = () => ({ received, ...billing });
   return server;
 }

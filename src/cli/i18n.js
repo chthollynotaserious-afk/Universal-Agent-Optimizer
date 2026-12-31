@@ -53,7 +53,7 @@ export function t(lang, enText, zhText) {
 
 const MESSAGES = {
   en: {
-    helpHeader: (version) => `Universal Agent Optimizer CLI v${version}`,
+    helpHeader: (version) => `Usage-Aware Optimizer CLI v${version}`,
     usageTitle: 'Usage:',
     examplesTitle: 'Examples:',
     unknownCommand: (cmd) => `Unknown command: ${cmd}`,
@@ -61,13 +61,13 @@ const MESSAGES = {
     missingLedgerPath: 'inspect-ledger: <jsonl-path> is required',
     ledgerNotFound: (p) => `inspect-ledger: file not found: ${p}`,
     proxyListening: ({ host, port, upstreamBaseUrl, provider }) =>
-      `Universal Agent Optimizer proxy listening on http://${host}:${port} -> ${upstreamBaseUrl} (provider=${provider})`,
-    setupTitle: 'Universal Agent Optimizer — Guided Setup',
-    doctorTitle: 'Universal Agent Optimizer — Environment Diagnostics',
-    uninstallTitle: 'Universal Agent Optimizer — Safe Uninstall',
+      `Usage-Aware Optimizer proxy listening on http://${host}:${port} -> ${upstreamBaseUrl} (provider=${provider})`,
+    setupTitle: 'Usage-Aware Optimizer — Guided Setup',
+    doctorTitle: 'Usage-Aware Optimizer — Environment Diagnostics',
+    uninstallTitle: 'Usage-Aware Optimizer — Safe Uninstall',
   },
   'zh-CN': {
-    helpHeader: (version) => `Universal Agent Optimizer CLI v${version}`,
+    helpHeader: (version) => `Usage-Aware Optimizer CLI v${version}`,
     usageTitle: '用法：',
     examplesTitle: '示例：',
     unknownCommand: (cmd) => `未知命令：${cmd}`,
@@ -75,10 +75,10 @@ const MESSAGES = {
     missingLedgerPath: 'inspect-ledger：必须提供 <jsonl-path>',
     ledgerNotFound: (p) => `inspect-ledger：文件不存在：${p}`,
     proxyListening: ({ host, port, upstreamBaseUrl, provider }) =>
-      `Universal Agent Optimizer 本地代理已启动：http://${host}:${port} -> ${upstreamBaseUrl} (provider=${provider})`,
-    setupTitle: 'Universal Agent Optimizer — 交互式安装向导',
-    doctorTitle: 'Universal Agent Optimizer — 环境诊断报告',
-    uninstallTitle: 'Universal Agent Optimizer — 安全卸载',
+      `Usage-Aware Optimizer 本地代理已启动：http://${host}:${port} -> ${upstreamBaseUrl} (provider=${provider})`,
+    setupTitle: 'Usage-Aware Optimizer — 交互式安装向导',
+    doctorTitle: 'Usage-Aware Optimizer — 环境诊断报告',
+    uninstallTitle: 'Usage-Aware Optimizer — 安全卸载',
   },
 };
 

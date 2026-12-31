@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Universal Agent Optimizer CLI (`uao`)
+ * Usage-Aware Optimizer CLI (`uao`)
  *
  * Commands:
  *   uao setup     [--mode dsh|proxy|library] [--profile <name>] [--lang auto|en|zh-CN]
@@ -15,6 +15,7 @@
  *   uao inspect-ledger <jsonl-path> [--json]
  */
 
+import { loadProxy, repair } from '../src/cli/proxy-config.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -143,6 +144,7 @@ export function formatHelpText(version = readPackageVersion(), lang = 'en') {
     '  uao setup [--mode dsh|proxy|library] [--client <name>] [--write] [--profile <name>] [--dry-run] [--yes] [--lang auto|en|zh-CN]',
     '  uao doctor [--profile <name>] [--config <path>] [--check-connectivity] [--json] [--lang auto|en|zh-CN]',
     '  uao uninstall [--profile <name>] [--config <path>] [--purge-data] [--dry-run] [--yes] [--lang auto|en|zh-CN]',
+    '  uao proxy [--config <file>] [--profile <name>] [--port 8787] (flags > UAO_* > setup 配置)',
     '  uao proxy --upstream <url> [--port 8787] [--host 127.0.0.1] [--provider openai] [--ledger <file>]',
     '  uao benchmark [--json]',
     '  uao run --plan [<path>] --output <path> (REQUIRED for real runs; parent dir must exist) [--dry-run] [--rpm N] [--usd-cny N] [--no-thinking <form>] [harness flags...]',
@@ -297,8 +299,8 @@ export async function runCli(argv = [], io = { stdout: console.log, stderr: cons
     const lines = [
       t(
         lang,
-        '=== Universal Agent Optimizer Benchmark (SIMULATED, ZERO API SPEND) ===',
-        '=== Universal Agent Optimizer 基准测试（纯模拟，零 API 费用）==='
+        '=== Usage-Aware Optimizer Benchmark (SIMULATED, ZERO API SPEND) ===',
+        '=== Usage-Aware Optimizer 基准测试（纯模拟，零 API 费用）==='
       ),
     ];
     for (const s of report.scenarios) {
@@ -347,24 +349,29 @@ export async function runCli(argv = [], io = { stdout: console.log, stderr: cons
   }
 
   if (command === 'proxy') {
-    const upstreamBaseUrl = String(flags.upstream || process.env.UAO_UPSTREAM_URL || '').trim();
-    if (!upstreamBaseUrl) {
-      const errText = msg(lang, 'missingUpstream');
-      io.stderr(errText);
-      return { code: 1, error: errText };
+    let config;
+    try { config = loadProxy(flags); }
+    catch {
+      const error = 'Missing or invalid proxy configuration. ' + repair;
+      io.stderr(error);
+      return { code: 1, error };
     }
-    const port = Number(flags.port ?? process.env.UAO_PORT ?? 8787);
-    const host = String(flags.host || process.env.UAO_HOST || '127.0.0.1');
-    const provider = String(flags.provider || process.env.UAO_PROVIDER || 'openai');
+    const { upstreamBaseUrl, host, port, provider } = config;
     const ledgerFile = typeof flags.ledger === 'string' ? path.resolve(flags.ledger) : null;
 
     const optimizer = new UniversalAgentOptimizer({ ledgerFile });
     const server = createProxyServer({ optimizer, upstreamBaseUrl, provider });
 
-    await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(port, host, resolve);
-    });
+    try {
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, host, resolve);
+      });
+    } catch (err) {
+      const error = err.code === 'EADDRINUSE' ? 'Port in use / 端口已占用，请检查重复启动或更换 --port' : repair;
+      io.stderr(error);
+      return { code: 1, error };
+    }
 
     const address = server.address();
     const actualPort = typeof address === 'object' && address ? address.port : port;

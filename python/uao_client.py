@@ -1,4 +1,4 @@
-"""Zero-dependency Python 3.9+ client for Universal Agent Optimizer HTTP Proxy."""
+"""Zero-dependency Python 3.9+ client for Usage-Aware Optimizer HTTP Proxy."""
 
 from __future__ import annotations
 
