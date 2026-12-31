@@ -134,7 +134,7 @@ See the full [Compatibility Matrix](./docs/COMPATIBILITY.md) for per-path status
 
 ### 1. Source CLI
 
-The project keeps the repository URL, package name `universal-agent-optimizer`, class `UniversalAgentOptimizer` and `uao` command for compatibility. Existing integrations need no rename.
+The [repository](https://github.com/chthollynotaserious-afk/Usage-Aware-Optimizer) is now named `Usage-Aware-Optimizer`. The project keeps the package name `universal-agent-optimizer`, class `UniversalAgentOptimizer` and `uao` command for compatibility. Existing integrations need no rename.
 
 Proxy options take precedence in this order — flags, environment, saved configuration. Use the same `--profile` for setup and proxy. For OpenAI, change both provider and upstream to `openai` and `https://api.openai.com`. See the [installation guide](./docs/INSTALL.md).
 

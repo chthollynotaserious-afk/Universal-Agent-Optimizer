@@ -27,8 +27,8 @@ Use this project’s source and avoid the unrelated `npx uao` package. Run comma
 ## 2. Local / Development Installation (Current Pre-Release Path)
 
 ```bash
-git clone https://github.com/chthollynotaserious-afk/Universal-Agent-Optimizer.git
-cd Universal-Agent-Optimizer
+git clone https://github.com/chthollynotaserious-afk/Usage-Aware-Optimizer.git
+cd Usage-Aware-Optimizer
 node bin/uao.js --help
 ```
 
@@ -179,7 +179,7 @@ node bin/uao.js doctor --profile uao-test
 From your consuming project, replace the path with the local checkout.
 
 ```bash
-npm install /path/to/Universal-Agent-Optimizer
+npm install /path/to/Usage-Aware-Optimizer
 ```
 
 ```js
